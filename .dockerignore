@@ -1,0 +1,14 @@
+target
+.git
+.github
+.claude
+.env
+*.env
+deploy
+docs
+examples
+scripts
+site
+node_modules
+dist
+storage/logs
