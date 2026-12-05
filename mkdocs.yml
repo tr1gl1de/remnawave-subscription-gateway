@@ -1,0 +1,55 @@
+site_name: Remnawave Subscription Gateway
+site_description: Per-device (shortId, HWID) blocks in front of the Remnawave subscription page
+repo_url: https://github.com/tr1gl1de/remnawave-subscription-gateway
+edit_uri: edit/dev/docs/
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - tables
+  - toc:
+      permalink: true
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+nav:
+  - Start:
+      - index.md
+      - quickstart.md
+  - Integrate:
+      - integrate/remnawave.md
+      - integrate/tls.md
+  - Configure:
+      - configure/environment.md
+      - configure/outage-policy.md
+  - API:
+      - api/index.md
+      - api/authentication.md
+  - Compatibility:
+      - compatibility.md
+  - Operate:
+      - operate/health.md
+      - operate/troubleshooting.md
+      - operate/upgrades.md
+  - Contribute:
+      - contribute/architecture.md
+      - contribute/testing.md
+      - adr/index.md

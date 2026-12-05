@@ -1,0 +1,30 @@
+# Agent guide
+
+Remnawave subscription gateway: Rust, official Laravel for Rust framework (crate `laravel-rust`), binary `gateway`.
+
+## Layout
+
+- `src/` library crate `app` (config, policy, proxy, render, settings, storage, auth) and binary `gateway`
+- `database/migrations/` PostgreSQL migrations
+- `tests/` integration tests and fixtures
+- `docs/` the only documentation source (MkDocs); `mkdocs.yml` defines navigation
+- `deploy/` Compose, `.env.example`, Nginx examples
+- `.github/` workflows and templates
+
+## Verify before finishing
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Integration tests use `GATEWAY_TEST_DATABASE_URL` and `GATEWAY_TEST_REDIS_URL`.
+
+## Rules
+
+- Never push to or merge into `main`; work on feature branches targeting `dev`.
+- No production access, real domains, IPs or credentials anywhere; use `example.com` and `203.0.113.0/24`.
+- Framework first: prefer Laravel for Rust facilities and conventions before adding a dependency; record deviations as an ADR in `docs/adr/`.
+- Docs: one canonical page per topic, link instead of repeating.
+- Tests first for business behavior; do not claim compatibility or benchmarks that were not actually run.
