@@ -1,13 +1,19 @@
 //! Transparent reverse proxy to the fixed Remnawave subscription upstream.
+//!
+//! The transport is the `reqwest` crate that the framework's HTTP client is built on, used through
+//! its re-export `laravel::http::client::reqwest`. The framework's `Client` itself doesn't fit a
+//! transparent proxy (ADR 0002): it needs an application context per request, sets a default
+//! `User-Agent`, replaces repeated headers, accepts only UTF-8 header values, and records the
+//! full request URL, which holds the subscription short ID, in its tracing span.
 
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{
+use laravel::axum::body::Body;
+use laravel::axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, header,
 };
-use futures_util::TryStreamExt as _;
-use url::Url;
+use laravel::http::client::reqwest::{self, Url};
+use laravel::stream::TryStreamExt as _;
 
 use crate::render::Format;
 
@@ -117,6 +123,11 @@ pub struct Upstream {
 }
 
 impl Upstream {
+    /// Build the shared, pooled upstream client.
+    ///
+    /// Call it after the Laravel application is created: building the application installs
+    /// rustls's `ring` crypto provider for the process, which the framework's reqwest (built with
+    /// `rustls-no-provider`) needs even for plain HTTP.
     pub fn new(
         base: Url,
         connect_timeout: Duration,
@@ -124,8 +135,17 @@ impl Upstream {
         max_body: usize,
     ) -> Self {
         let client = reqwest::Client::builder()
+            // Redirects go back to the client unchanged, never followed by the gateway.
             .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            // Bodies pass through as encoded. These hold even if another crate in the build
+            // enables reqwest's decompression features.
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .connect_timeout(connect_timeout)
+            // Total: from sending the request to the end of the streamed response body.
             .timeout(request_timeout)
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(64)
@@ -180,7 +200,7 @@ impl Upstream {
         ) || headers.contains_key(header::CONTENT_TYPE);
         let mut builder = self.client.request(parts.method, url).headers(headers);
         if has_body {
-            let bytes = axum::body::to_bytes(body, self.max_body)
+            let bytes = laravel::axum::body::to_bytes(body, self.max_body)
                 .await
                 .map_err(|_| ProxyError::BodyTooLarge)?;
             builder = builder.body(bytes);
@@ -220,7 +240,210 @@ pub fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
+    use laravel::axum::Router;
+    use laravel::axum::routing::any;
+    use laravel::stream::StreamExt as _;
+
     use super::*;
+
+    /// Building a Laravel application installs the process's rustls provider, as `main` does
+    /// before it builds the upstream client.
+    fn install_tls_provider() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = laravel::Application::configure()
+                .replace_env(laravel::config::Env::default())
+                .try_create();
+        });
+    }
+
+    fn upstream(base: &str, total: Duration) -> Upstream {
+        install_tls_provider();
+        Upstream::new(
+            Url::parse(base).unwrap(),
+            Duration::from_secs(1),
+            total,
+            1024,
+        )
+    }
+
+    /// A mock Remnawave subscription page on a loopback port.
+    async fn mock_upstream(release: Option<tokio::sync::oneshot::Receiver<()>>) -> SocketAddr {
+        let release = std::sync::Arc::new(std::sync::Mutex::new(release));
+        let app = Router::new()
+            .route(
+                "/echo/{*rest}",
+                any(async |req: Request<Body>| {
+                    let mut lines = vec![
+                        format!("method={}", req.method()),
+                        format!("uri={}", req.uri()),
+                    ];
+                    for (k, v) in req.headers() {
+                        lines.push(format!("{k}={}", v.to_str().unwrap_or("<bin>")));
+                    }
+                    let body = laravel::axum::body::to_bytes(req.into_body(), 4096)
+                        .await
+                        .unwrap();
+                    lines.push(format!("body={}", String::from_utf8_lossy(&body)));
+                    lines.join("\n")
+                }),
+            )
+            .route(
+                "/redirect",
+                any(async || {
+                    let mut r = Response::new(Body::empty());
+                    *r.status_mut() = StatusCode::FOUND;
+                    r.headers_mut().insert(
+                        header::LOCATION,
+                        HeaderValue::from_static("http://evil.example.com/"),
+                    );
+                    r
+                }),
+            )
+            .route(
+                "/gzip",
+                any(async || {
+                    let mut r = Response::new(Body::from(&b"\x1f\x8bnot-really-gzip"[..]));
+                    r.headers_mut()
+                        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    r.headers_mut()
+                        .insert(header::CONNECTION, HeaderValue::from_static("x-hop"));
+                    r.headers_mut()
+                        .insert("x-hop", HeaderValue::from_static("1"));
+                    r
+                }),
+            )
+            .route(
+                "/slow",
+                any(async || {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    "late"
+                }),
+            )
+            .route(
+                "/stream",
+                any(async move || {
+                    let release = release.lock().unwrap().take();
+                    let chunks = laravel::stream::stream! {
+                        yield Ok::<_, std::io::Error>(laravel::axum::body::Bytes::from_static(b"first;"));
+                        if let Some(release) = release {
+                            let _ = release.await;
+                        }
+                        yield Ok(laravel::axum::body::Bytes::from_static(b"second"));
+                    };
+                    Body::from_stream(chunks)
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { laravel::axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    async fn text(r: Response<Body>) -> String {
+        let b = laravel::axum::body::to_bytes(r.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    #[tokio::test]
+    async fn forwards_method_path_query_body_and_original_host() {
+        let addr = mock_upstream(None).await;
+        let u = upstream(&format!("http://{addr}"), Duration::from_secs(5));
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/echo/synthetic123?x=1&y=two")
+            .header(header::HOST, "sub.example.com")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header("x-hwid", "synthetic-device-01")
+            .header(header::CONNECTION, "keep-alive, x-secret-hop")
+            .header("x-secret-hop", "1")
+            .header(header::IF_NONE_MATCH, "\"etag\"")
+            .body(Body::from("payload"))
+            .unwrap();
+        let r = u.forward(req, true).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let t = text(r).await;
+        assert!(t.contains("method=POST"), "{t}");
+        assert!(t.contains("uri=/echo/synthetic123?x=1&y=two"), "{t}");
+        assert!(t.contains("host=sub.example.com"), "{t}");
+        assert!(t.contains("x-hwid=synthetic-device-01"), "{t}");
+        assert!(t.contains("body=payload"), "{t}");
+        assert!(!t.contains("x-secret-hop"), "{t}");
+        assert!(!t.contains("if-none-match"), "{t}");
+        // No client-chosen User-Agent is invented.
+        assert!(!t.to_ascii_lowercase().contains("user-agent"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_returned_not_followed() {
+        let addr = mock_upstream(None).await;
+        let u = upstream(&format!("http://{addr}"), Duration::from_secs(5));
+        let req = Request::builder()
+            .uri("/redirect")
+            .body(Body::empty())
+            .unwrap();
+        let r = u.forward(req, false).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FOUND);
+        assert_eq!(r.headers()[header::LOCATION], "http://evil.example.com/");
+    }
+
+    #[tokio::test]
+    async fn encoded_bodies_pass_through_and_hop_headers_are_stripped() {
+        let addr = mock_upstream(None).await;
+        let u = upstream(&format!("http://{addr}"), Duration::from_secs(5));
+        let req = Request::builder()
+            .uri("/gzip")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let r = u.forward(req, false).await.unwrap();
+        assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(r.headers().get("x-hop").is_none());
+        assert!(r.headers().get(header::CONNECTION).is_none());
+        let b = laravel::axum::body::to_bytes(r.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&b[..], b"\x1f\x8bnot-really-gzip");
+    }
+
+    #[tokio::test]
+    async fn responses_stream_before_the_upstream_finishes() {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let addr = mock_upstream(Some(wait)).await;
+        let u = upstream(&format!("http://{addr}"), Duration::from_secs(5));
+        let req = Request::builder()
+            .uri("/stream")
+            .body(Body::empty())
+            .unwrap();
+        let r = u.forward(req, false).await.unwrap();
+        let mut body = r.into_body().into_data_stream();
+        // The upstream holds the second chunk until released, so this only passes if the
+        // first chunk is forwarded without buffering the whole body.
+        let first = tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .expect("first chunk streamed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(&first[..], b"first;");
+        release.send(()).unwrap();
+        let second = body.next().await.unwrap().unwrap();
+        assert_eq!(&second[..], b"second");
+    }
+
+    #[tokio::test]
+    async fn total_timeout_is_enforced() {
+        let addr = mock_upstream(None).await;
+        let u = upstream(&format!("http://{addr}"), Duration::from_millis(200));
+        let req = Request::builder().uri("/slow").body(Body::empty()).unwrap();
+        let started = std::time::Instant::now();
+        let e = u.forward(req, false).await.unwrap_err();
+        assert!(matches!(e, ProxyError::Timeout), "{e:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn subscription_paths_follow_remnawave_routes() {
@@ -269,6 +492,7 @@ mod tests {
 
     #[test]
     fn target_cannot_escape_the_upstream() {
+        install_tls_provider();
         let u = Upstream::new(
             Url::parse("http://remnawave-subscription-page:3010").unwrap(),
             Duration::from_secs(1),

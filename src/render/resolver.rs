@@ -3,7 +3,7 @@
 //! Order: an explicit Remnawave format suffix in the path, then configured rules, then the
 //! built-in rules that mirror Remnawave 3.x's default response rules (SRR), then Base64.
 
-use regex::{Regex, RegexBuilder};
+use laravel::validation::regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

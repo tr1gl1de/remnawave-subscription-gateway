@@ -6,11 +6,15 @@ use subtle::ConstantTimeEq;
 /// Prefix of generated tokens, so secret scanners can recognise them.
 pub const TOKEN_PREFIX: &str = "rsgw_";
 
-/// Generate a token from 32 bytes of OS randomness.
+/// Length of the random part of a generated token.
+pub const TOKEN_RANDOM_CHARS: usize = 64;
+
+/// Generate a token from the operating system's CSPRNG, through `laravel::str::random`.
+///
+/// 64 characters drawn uniformly from 62 letters and digits carry about 381 bits of entropy,
+/// more than the 256 bits of the 32 random bytes the API contract asks for.
 pub fn generate() -> String {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("operating system random number generator");
-    format!("{TOKEN_PREFIX}{}", hex::encode(bytes))
+    format!("{TOKEN_PREFIX}{}", laravel::str::random(TOKEN_RANDOM_CHARS))
 }
 
 pub fn hash(token: &str) -> [u8; 32] {
@@ -51,7 +55,12 @@ mod tests {
         let b = generate();
         assert_ne!(a, b);
         assert!(a.starts_with(TOKEN_PREFIX));
-        assert_eq!(a.len(), TOKEN_PREFIX.len() + 64);
+        assert_eq!(a.len(), TOKEN_PREFIX.len() + TOKEN_RANDOM_CHARS);
+        assert!(
+            a[TOKEN_PREFIX.len()..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric())
+        );
         assert!(validate_bootstrap_token(&a).is_ok());
     }
 

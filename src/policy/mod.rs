@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 
 use crate::clock::Clock;
 use crate::domain::{ActiveBlock, DeviceKey};
@@ -40,7 +40,7 @@ pub trait BlockSource: Send + Sync + 'static {
     async fn find_active(
         &self,
         key: &DeviceKey,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) -> Result<Option<ActiveBlock>, StoreError>;
     async fn decision_epoch(&self) -> Result<u64, StoreError>;
 }
@@ -302,7 +302,7 @@ impl PolicyEngine {
         self.metrics.l1_misses.inc();
 
         // L2, only under a known epoch.
-        let digest_hex = hex::encode(digest);
+        let digest_hex = crate::domain::to_hex(&digest);
         if let (Some(cache), Some(ep)) = (&self.cache, epoch)
             && self.cache_breaker.allow(now_mono)
         {
@@ -377,12 +377,12 @@ impl PolicyEngine {
         &self,
         base: Duration,
         block: Option<&ActiveBlock>,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) -> Option<Duration> {
         let mut ttl = base;
         if let Some(exp) = block.and_then(|b| b.expires_at) {
-            let left = exp - now;
-            if left <= time::Duration::ZERO {
+            let left = exp.duration_since(now);
+            if !left.is_positive() {
                 return None;
             }
             ttl = ttl.min(left.unsigned_abs());
@@ -395,7 +395,7 @@ impl PolicyEngine {
         digest: [u8; 32],
         epoch: Option<u64>,
         block: Option<Arc<ActiveBlock>>,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) {
         // Only cache under the epoch observed before the lookup, and only if it is still current.
         if self.epoch.get() != epoch {

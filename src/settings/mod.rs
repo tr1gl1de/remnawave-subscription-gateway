@@ -299,7 +299,7 @@ fn check_single_line(
 }
 
 pub fn check_https_url(issues: &mut Vec<ValidationIssue>, field: &str, value: &str) {
-    match url::Url::parse(value) {
+    match laravel::http::client::reqwest::Url::parse(value) {
         Ok(u)
             if u.scheme() == "https"
                 && u.host_str().is_some_and(|h| !h.is_empty())
