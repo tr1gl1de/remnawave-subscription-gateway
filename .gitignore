@@ -1,0 +1,7 @@
+/target
+.env
+*.zip
+/node_modules
+/dist
+/site
+/storage/logs

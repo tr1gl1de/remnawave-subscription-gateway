@@ -1,0 +1,436 @@
+//! The block decision engine: bounded L1, Valkey L2, then the authoritative PostgreSQL lookup.
+//!
+//! Consistency model (single instance):
+//! - Every committed block mutation bumps a durable *decision epoch* in PostgreSQL inside the same
+//!   transaction. Cache entries are tagged with the epoch that was current *before* their source
+//!   lookup started, and are only trusted while that epoch is still current. A reader racing a
+//!   writer therefore can never re-populate a stale decision under the new epoch.
+//! - L2 keys are namespaced by epoch, so a failed Valkey invalidation, a Valkey restart or a stale
+//!   AOF restore can only surface entries of an epoch the gateway no longer trusts.
+//! - When the epoch is unknown (PostgreSQL and Valkey both unreachable since startup) L2 is skipped.
+//! - Outages are never cached: an unknown decision is returned as such and the caller applies
+//!   `FAIL_OPEN_ENABLED`.
+
+pub mod breaker;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::clock::Clock;
+use crate::domain::{ActiveBlock, DeviceKey};
+use crate::metrics::Metrics;
+use breaker::CircuitBreaker;
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum StoreError {
+    #[error("storage unavailable: {0}")]
+    Unavailable(String),
+    #[error("storage timed out")]
+    Timeout,
+}
+
+/// The authoritative source of active blocks.
+#[async_trait]
+pub trait BlockSource: Send + Sync + 'static {
+    async fn find_active(
+        &self,
+        key: &DeviceKey,
+        now: OffsetDateTime,
+    ) -> Result<Option<ActiveBlock>, StoreError>;
+    async fn decision_epoch(&self) -> Result<u64, StoreError>;
+}
+
+/// The shared decision cache (Valkey).
+#[async_trait]
+pub trait DecisionCache: Send + Sync + 'static {
+    async fn get(&self, epoch: u64, digest: &str) -> Result<Option<CachedDecision>, StoreError>;
+    async fn put(
+        &self,
+        epoch: u64,
+        digest: &str,
+        decision: &CachedDecision,
+        ttl: Duration,
+    ) -> Result<(), StoreError>;
+    async fn epoch(&self) -> Result<Option<u64>, StoreError>;
+    async fn set_epoch(&self, epoch: u64) -> Result<(), StoreError>;
+}
+
+/// A cached decision: `block: None` means an explicit allow (negative cache).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CachedDecision {
+    pub block: Option<ActiveBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    Allow,
+    Block(Arc<ActiveBlock>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionSource {
+    L1,
+    L2,
+    Database,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownReason {
+    StorageUnavailable,
+    CircuitOpen,
+    DeadlineExceeded,
+    NotConfigured,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Decided(Decision, DecisionSource),
+    Unknown(UnknownReason),
+}
+
+#[derive(Debug, Clone)]
+pub struct PolicySettings {
+    pub l1_ttl: Duration,
+    pub l1_max_entries: u64,
+    pub l2_ttl: Duration,
+    pub valkey_timeout: Duration,
+    pub database_timeout: Duration,
+    pub lookup_deadline: Duration,
+    pub breaker_failures: u32,
+    pub breaker_cooldown: Duration,
+}
+
+impl PolicySettings {
+    pub fn from_config(c: &crate::config::GatewayConfig) -> Self {
+        Self {
+            l1_ttl: c.l1_ttl,
+            l1_max_entries: c.l1_max_entries,
+            l2_ttl: c.l2_ttl,
+            valkey_timeout: c.valkey_timeout,
+            database_timeout: c.database_timeout,
+            lookup_deadline: c.lookup_deadline,
+            breaker_failures: c.breaker_failure_threshold,
+            breaker_cooldown: c.breaker_cooldown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct L1Entry {
+    epoch: Option<u64>,
+    fresh_until: Duration,
+    block: Option<Arc<ActiveBlock>>,
+}
+
+/// The decision epoch known to this process.
+#[derive(Debug, Default)]
+pub struct Epoch {
+    value: AtomicU64,
+    known: AtomicBool,
+    /// Whether the value was confirmed by PostgreSQL (as opposed to read from Valkey).
+    authoritative: AtomicBool,
+}
+
+impl Epoch {
+    pub fn get(&self) -> Option<u64> {
+        self.known
+            .load(Ordering::Acquire)
+            .then(|| self.value.load(Ordering::Acquire))
+    }
+
+    pub fn is_authoritative(&self) -> bool {
+        self.authoritative.load(Ordering::Acquire)
+    }
+
+    fn set(&self, value: u64, authoritative: bool) {
+        self.value.store(value, Ordering::Release);
+        self.known.store(true, Ordering::Release);
+        if authoritative {
+            self.authoritative.store(true, Ordering::Release);
+        }
+    }
+}
+
+pub struct PolicyEngine {
+    settings: PolicySettings,
+    clock: Arc<dyn Clock>,
+    source: Option<Arc<dyn BlockSource>>,
+    cache: Option<Arc<dyn DecisionCache>>,
+    l1: moka::future::Cache<[u8; 32], L1Entry>,
+    epoch: Epoch,
+    pub db_breaker: CircuitBreaker,
+    pub cache_breaker: CircuitBreaker,
+    metrics: Arc<Metrics>,
+}
+
+impl PolicyEngine {
+    pub fn new(
+        settings: PolicySettings,
+        clock: Arc<dyn Clock>,
+        source: Option<Arc<dyn BlockSource>>,
+        cache: Option<Arc<dyn DecisionCache>>,
+        metrics: Arc<Metrics>,
+    ) -> Self {
+        let l1 = moka::future::Cache::builder()
+            .max_capacity(settings.l1_max_entries)
+            // Upper bound only; freshness is decided with the injected clock.
+            .time_to_live(settings.l1_ttl.max(Duration::from_millis(1)))
+            .build();
+        Self {
+            db_breaker: CircuitBreaker::new(settings.breaker_failures, settings.breaker_cooldown),
+            cache_breaker: CircuitBreaker::new(
+                settings.breaker_failures,
+                settings.breaker_cooldown,
+            ),
+            settings,
+            clock,
+            source,
+            cache,
+            l1,
+            epoch: Epoch::default(),
+            metrics,
+        }
+    }
+
+    pub fn epoch(&self) -> &Epoch {
+        &self.epoch
+    }
+
+    pub fn has_cache(&self) -> bool {
+        self.cache.is_some()
+    }
+
+    /// Learn the epoch from PostgreSQL (authoritative) or, failing that, from Valkey.
+    pub async fn refresh_epoch(&self) -> Result<u64, StoreError> {
+        if let Some(source) = &self.source {
+            match tokio::time::timeout(self.settings.database_timeout * 5, source.decision_epoch())
+                .await
+            {
+                Ok(Ok(e)) => {
+                    self.epoch.set(e, true);
+                    if let Some(cache) = &self.cache {
+                        let _ =
+                            tokio::time::timeout(self.settings.valkey_timeout, cache.set_epoch(e))
+                                .await;
+                    }
+                    return Ok(e);
+                }
+                Ok(Err(err)) => {
+                    if let Some(e) = self.epoch_from_cache().await {
+                        return Ok(e);
+                    }
+                    return Err(err);
+                }
+                Err(_) => {
+                    if let Some(e) = self.epoch_from_cache().await {
+                        return Ok(e);
+                    }
+                    return Err(StoreError::Timeout);
+                }
+            }
+        }
+        Err(StoreError::Unavailable("no database configured".into()))
+    }
+
+    async fn epoch_from_cache(&self) -> Option<u64> {
+        if self.epoch.is_authoritative() {
+            return self.epoch.get();
+        }
+        let cache = self.cache.as_ref()?;
+        match tokio::time::timeout(self.settings.valkey_timeout, cache.epoch()).await {
+            Ok(Ok(Some(e))) => {
+                self.epoch.set(e, false);
+                Some(e)
+            }
+            _ => None,
+        }
+    }
+
+    /// Called after a block mutation committed with the new durable epoch.
+    pub async fn committed(&self, new_epoch: u64, touched: &[DeviceKey]) {
+        self.epoch.set(new_epoch, true);
+        for key in touched {
+            self.l1.invalidate(&key.digest()).await;
+        }
+        if let Some(cache) = &self.cache {
+            let ok = matches!(
+                tokio::time::timeout(self.settings.valkey_timeout, cache.set_epoch(new_epoch))
+                    .await,
+                Ok(Ok(()))
+            );
+            if !ok {
+                self.metrics.cache_invalidation_failures.inc();
+            }
+        }
+    }
+
+    /// Decide for `key` within the total lookup deadline.
+    pub async fn decide(&self, key: &DeviceKey) -> Outcome {
+        let deadline = self.settings.lookup_deadline;
+        match tokio::time::timeout(deadline, self.decide_inner(key)).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                self.metrics.lookup_deadline_exceeded.inc();
+                Outcome::Unknown(UnknownReason::DeadlineExceeded)
+            }
+        }
+    }
+
+    async fn decide_inner(&self, key: &DeviceKey) -> Outcome {
+        let digest = key.digest();
+        let epoch = self.epoch.get();
+        let now_mono = self.clock.mono();
+        let now = self.clock.now();
+
+        // L1
+        if let Some(entry) = self.l1.get(&digest).await
+            && entry.epoch == epoch
+            && now_mono < entry.fresh_until
+            && entry
+                .block
+                .as_ref()
+                .is_none_or(|b| b.expires_at.is_none_or(|e| e > now))
+        {
+            self.metrics.l1_hits.inc();
+            return Outcome::Decided(to_decision(entry.block), DecisionSource::L1);
+        }
+        self.metrics.l1_misses.inc();
+
+        // L2, only under a known epoch.
+        let digest_hex = hex::encode(digest);
+        if let (Some(cache), Some(ep)) = (&self.cache, epoch)
+            && self.cache_breaker.allow(now_mono)
+        {
+            match tokio::time::timeout(self.settings.valkey_timeout, cache.get(ep, &digest_hex))
+                .await
+            {
+                Ok(Ok(Some(cached))) => {
+                    self.cache_breaker.success();
+                    if cached.block.as_ref().is_none_or(|b| b.is_active_at(now)) {
+                        self.metrics.l2_hits.inc();
+                        let block = cached.block.map(Arc::new);
+                        self.store_l1(digest, epoch, block.clone(), now).await;
+                        return Outcome::Decided(to_decision(block), DecisionSource::L2);
+                    }
+                }
+                Ok(Ok(None)) => {
+                    self.cache_breaker.success();
+                    self.metrics.l2_misses.inc();
+                }
+                Ok(Err(_)) | Err(_) => {
+                    self.cache_breaker.failure(self.clock.mono());
+                    self.metrics.l2_errors.inc();
+                }
+            }
+        }
+
+        // PostgreSQL
+        let Some(source) = &self.source else {
+            return Outcome::Unknown(UnknownReason::NotConfigured);
+        };
+        if !self.db_breaker.allow(self.clock.mono()) {
+            self.metrics.db_circuit_open.inc();
+            return Outcome::Unknown(UnknownReason::CircuitOpen);
+        }
+        match tokio::time::timeout(self.settings.database_timeout, source.find_active(key, now))
+            .await
+        {
+            Ok(Ok(found)) => {
+                self.db_breaker.success();
+                self.metrics.db_lookups.inc();
+                let block = found
+                    .filter(|b| b.expires_at.is_none_or(|e| e > now))
+                    .map(Arc::new);
+                self.store_l1(digest, epoch, block.clone(), now).await;
+                if let (Some(cache), Some(ep)) = (&self.cache, epoch)
+                    && let Some(ttl) = self.ttl_for(self.settings.l2_ttl, block.as_deref(), now)
+                {
+                    let cache = Arc::clone(cache);
+                    let decision = CachedDecision {
+                        block: block.as_deref().cloned(),
+                    };
+                    let timeout = self.settings.valkey_timeout;
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            timeout,
+                            cache.put(ep, &digest_hex, &decision, ttl),
+                        )
+                        .await;
+                    });
+                }
+                Outcome::Decided(to_decision(block), DecisionSource::Database)
+            }
+            Ok(Err(_)) | Err(_) => {
+                self.db_breaker.failure(self.clock.mono());
+                self.metrics.db_errors.inc();
+                Outcome::Unknown(UnknownReason::StorageUnavailable)
+            }
+        }
+    }
+
+    fn ttl_for(
+        &self,
+        base: Duration,
+        block: Option<&ActiveBlock>,
+        now: OffsetDateTime,
+    ) -> Option<Duration> {
+        let mut ttl = base;
+        if let Some(exp) = block.and_then(|b| b.expires_at) {
+            let left = exp - now;
+            if left <= time::Duration::ZERO {
+                return None;
+            }
+            ttl = ttl.min(left.unsigned_abs());
+        }
+        (!ttl.is_zero()).then_some(ttl)
+    }
+
+    async fn store_l1(
+        &self,
+        digest: [u8; 32],
+        epoch: Option<u64>,
+        block: Option<Arc<ActiveBlock>>,
+        now: OffsetDateTime,
+    ) {
+        // Only cache under the epoch observed before the lookup, and only if it is still current.
+        if self.epoch.get() != epoch {
+            return;
+        }
+        if let Some(ttl) = self.ttl_for(self.settings.l1_ttl, block.as_deref(), now) {
+            let fresh_until = self.clock.mono() + ttl;
+            self.l1
+                .insert(
+                    digest,
+                    L1Entry {
+                        epoch,
+                        fresh_until,
+                        block,
+                    },
+                )
+                .await;
+        }
+    }
+
+    pub fn l1_entry_count(&self) -> u64 {
+        self.l1.entry_count()
+    }
+
+    pub async fn l1_sync(&self) {
+        self.l1.run_pending_tasks().await;
+    }
+}
+
+fn to_decision(block: Option<Arc<ActiveBlock>>) -> Decision {
+    match block {
+        Some(b) => Decision::Block(b),
+        None => Decision::Allow,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,38 @@
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: warning
+proxies:
+- name: Устройство заблокировано
+  type: vless
+  server: blocked.invalid
+  port: 443
+  uuid: 00000000-0000-4000-8000-000000000001
+  network: tcp
+  tls: false
+  udp: false
+- name: Обратитесь в службу поддержки
+  type: vless
+  server: blocked.invalid
+  port: 443
+  uuid: 00000000-0000-4000-8000-000000000002
+  network: tcp
+  tls: false
+  udp: false
+- name: После разблокировки обновите подписку
+  type: vless
+  server: blocked.invalid
+  port: 443
+  uuid: 00000000-0000-4000-8000-000000000003
+  network: tcp
+  tls: false
+  udp: false
+proxy-groups:
+- name: Proxy
+  type: select
+  proxies:
+  - Устройство заблокировано
+  - Обратитесь в службу поддержки
+  - После разблокировки обновите подписку
+rules:
+- MATCH,DIRECT

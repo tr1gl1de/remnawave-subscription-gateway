@@ -1,0 +1,35 @@
+{
+  "log": {
+    "level": "warn"
+  },
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "Устройство заблокировано",
+      "server": "blocked.invalid",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "type": "vless",
+      "tag": "Обратитесь в службу поддержки",
+      "server": "blocked.invalid",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "type": "vless",
+      "tag": "После разблокировки обновите подписку",
+      "server": "blocked.invalid",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000003"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  }
+}
