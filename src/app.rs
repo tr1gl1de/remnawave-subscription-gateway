@@ -5,18 +5,16 @@
 
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel::prelude::*;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
-
-fn api(route: &mut Router) {
-    route.get("/health", async || "ok");
-}
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_config(|config, env| {
+            config.set(crate::services::gateway::LoadedConfig(
+                crate::config::GatewayConfig::from_lookup(&|name| env.get::<String>(name)),
+            ));
             if let Some(p) = env.get::<u16>("MANAGEMENT_PORT") {
                 config.server.port = p;
             }
@@ -25,7 +23,10 @@ pub fn configure() -> ApplicationBuilder {
             }
         })
         .with_routing(|routing, _| {
-            routing.api(api).api_prefix("/api/v1");
+            routing
+                .api(crate::routes::api::routes)
+                .api_prefix("/api/v1")
+                .routes(crate::routes::ops::routes);
         })
 }
 

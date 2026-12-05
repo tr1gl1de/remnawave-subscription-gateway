@@ -8,6 +8,8 @@ pub mod metrics;
 pub mod policy;
 pub mod proxy;
 pub mod render;
+pub mod routes;
+pub mod services;
 pub mod settings;
 pub mod storage;
 

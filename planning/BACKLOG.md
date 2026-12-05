@@ -5,7 +5,7 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | ID | Task | Deps | Owner | Status | Evidence / notes |
 |---|---|---|---|---|---|
 | G00 | Framework spike/scaffold | — | coordinator | DONE | laravel-rust 0.2.0 compiles; two listeners in one process verified (raw Axum 3020 + `Application::serve` 3021); `gateway list` shows framework commands; `gateway migrate --force` ran 2 migrations on PostgreSQL 18.6 |
-| G01 | Contracts/test harness, framework-first deps | G00 | opus | RUNNING | traits `BlockSource`/`DecisionCache`, `Clock`/`ManualClock`, config errors; dependency audit ADR-0002 |
+| G01 | Contracts/test harness, framework-first deps | G00 | opus | DONE | traits `BlockSource`/`DecisionCache`, `Clock`/`ManualClock`, config errors; dependency audit ADR-0002 |
 | G02 | PG migrations/repositories + integration tests | G01 | sonnet | TODO | migrations DONE; repository integration tests pending |
 | G03 | Proxy transport/router | G01 | sonnet | TODO | header/path/SSRF unit tests DONE; mock-upstream tests pending |
 | G04 | Client research & fixtures | G00 | haiku | DONE | research DONE (coordinator); golden fixtures validated by mihomo 1.19.34, xray 26.11.9, sing-box 1.14.6 |
