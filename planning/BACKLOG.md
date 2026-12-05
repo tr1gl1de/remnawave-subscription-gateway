@@ -8,13 +8,13 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | G01 | Contracts/test harness, framework-first deps | G00 | opus | RUNNING | traits `BlockSource`/`DecisionCache`, `Clock`/`ManualClock`, config errors; dependency audit ADR-0002 |
 | G02 | PG migrations/repositories + integration tests | G01 | sonnet | TODO | migrations DONE; repository integration tests pending |
 | G03 | Proxy transport/router | G01 | sonnet | TODO | header/path/SSRF unit tests DONE; mock-upstream tests pending |
-| G04 | Client research & fixtures | G00 | haiku | RUNNING | research DONE (coordinator); golden fixtures validated by mihomo 1.19.34, xray 26.11.9, sing-box 1.14.6 |
+| G04 | Client research & fixtures | G00 | haiku | DONE | research DONE (coordinator); golden fixtures validated by mihomo 1.19.34, xray 26.11.9, sing-box 1.14.6 |
 | G05 | Cache/fail policy | G01 | coordinator | DONE | 14 policy tests: L1/L2/PG, expiry, outage, breaker, epoch, AOF stale, race, deadline, bounded L1 |
 | G06 | Response renderers | G01,G04 | coordinator | DONE | Base64/raw/Xray/Mihomo/sing-box, golden fixtures, header safety |
 | G07 | Token lifecycle (service + CLI) | G01,G02 | opus | TODO | |
 | G08 | Block CRUD/bulk + audit (management API) | G02,G05 | opus | TODO | |
 | G09 | Settings/overrides/preview | G02,G06 | sonnet | TODO | merge/validation/snapshot DONE; HTTP layer pending |
-| G10 | Deployment/TLS examples | G00 | sonnet | RUNNING | |
+| G10 | Deployment/TLS examples | G00 | sonnet | DONE | validate-deploy.sh: compose config + nginx -t both modes pass; image build NOT run yet; healthcheck depends on /healthz (G12) |
 | G11 | CI/docs site scaffolding | G00 | sonnet | RUNNING | |
 | G12 | Integrate listeners/hot path | G03,G05,G06,G07,G08,G09 | opus | TODO | |
 | G13 | OpenAPI/export/TS | G12 | sonnet | TODO | |
