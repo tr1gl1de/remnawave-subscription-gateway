@@ -11,7 +11,7 @@ Valkey holds only caches. It runs with AOF (`everysec`) and a volume, but its co
 
 ## Backup and restore
 
-Dump PostgreSQL regularly (`pg_dump`). A restore reverts token state and blocks to the backup time: tokens rotated since then are lost, and a still-set `MANAGEMENT_API_TOKEN` can re-initialize an empty database. After a restore, check `gateway token status` and reset if needed.
+Dump PostgreSQL regularly (`pg_dump`). A restore reverts token state and blocks to the backup time: tokens rotated since then are lost, and a still-set `MANAGEMENT_API_TOKEN` can re-initialize an empty database. After a restore, check `gateway token:status` and reset if needed.
 
 ## Rollback
 

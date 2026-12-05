@@ -15,7 +15,7 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | G08 | Block CRUD/bulk + audit (management API) | G02,G05 | opus | TODO | |
 | G09 | Settings/overrides/preview | G02,G06 | sonnet | TODO | merge/validation/snapshot DONE; HTTP layer pending |
 | G10 | Deployment/TLS examples | G00 | sonnet | DONE | validate-deploy.sh: compose config + nginx -t both modes pass; image build NOT run yet; healthcheck depends on /healthz (G12) |
-| G11 | CI/docs site scaffolding | G00 | sonnet | RUNNING | |
+| G11 | CI/docs site scaffolding | G00 | sonnet | DONE | actionlint clean; mkdocs build OK (non-strict until all pages exist); workflows not yet run on GitHub; cargo deny not yet run |
 | G12 | Integrate listeners/hot path | G03,G05,G06,G07,G08,G09 | opus | TODO | |
 | G13 | OpenAPI/export/TS | G12 | sonnet | TODO | |
 | G14 | E2E outage and benchmark | G10,G12 | sonnet | TODO | env blocker: Docker bridge/host networking hangs on the dev host; use `--network container:` |

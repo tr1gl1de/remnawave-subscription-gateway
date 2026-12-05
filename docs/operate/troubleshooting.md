@@ -6,7 +6,7 @@
 | Subscriptions work but blocks are not applied | Storage unreachable with `FAIL_OPEN_ENABLED=true` | Check health, circuit metrics and PostgreSQL/Valkey logs. See [Outage policy](../configure/outage-policy.md). |
 | `503` on subscription requests | Storage unreachable with `FAIL_OPEN_ENABLED=false`, or upstream down | Check which: fail-closed 503 vs upstream error metrics. |
 | Management API `503` | PostgreSQL or schema not ready | Check `DATABASE_URL`, migrations, `AUTO_MIGRATE`. |
-| Management API `401` | Wrong, rotated or expired token | `gateway token status`; after a lost rotation response use `gateway token reset`. |
+| Management API `401` | Wrong, rotated or expired token | `gateway token:status`; after a lost rotation response use `gateway token:reset`. |
 | Blocked device still gets real nodes | Client has not refreshed yet, or sends a different HWID | Blocks apply on next refresh; compare the exact `shortId` and HWID with `POST /devices/check`. |
 | Device is not blocked and sends no HWID | By design | Requests without HWID always pass through. |
 | Unblocked device still sees the placeholder | Client cached the response | Refresh the subscription in the client; validators are handled so a stale `304` is not served after unblock. |
