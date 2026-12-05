@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not behave as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste tokens, real domains, subscription URLs, shortIds or HWIDs. Use synthetic values.
+  - type: input
+    id: version
+    attributes:
+      label: Gateway version or image tag
+      placeholder: "dev, sha-abc1234, 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: remnawave
+    attributes:
+      label: Remnawave and subscription page versions
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs and configuration
+      description: ENV variable names and non-secret values only.
+      render: text
