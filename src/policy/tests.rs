@@ -2,11 +2,15 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-use time::macros::datetime;
-use uuid::Uuid;
+use laravel::str::Uuid;
+use laravel::time::SignedDuration;
 
 use super::*;
 use crate::clock::ManualClock;
+
+fn start() -> Timestamp {
+    "2026-01-01T00:00:00Z".parse().expect("valid timestamp")
+}
 
 #[derive(Default)]
 struct FakeSource {
@@ -23,7 +27,7 @@ impl BlockSource for FakeSource {
     async fn find_active(
         &self,
         key: &DeviceKey,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) -> Result<Option<ActiveBlock>, StoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.down.load(Ordering::SeqCst) {
@@ -101,7 +105,7 @@ impl DecisionCache for FakeCache {
 }
 
 impl ActiveBlock {
-    fn synthetic(expires_at: Option<OffsetDateTime>) -> Self {
+    fn synthetic(expires_at: Option<Timestamp>) -> Self {
         Self {
             id: Uuid::nil(),
             expires_at,
@@ -136,7 +140,7 @@ fn harness() -> Harness {
 }
 
 fn harness_with(s: PolicySettings) -> Harness {
-    let clock = Arc::new(ManualClock::new(datetime!(2026-01-01 00:00 UTC)));
+    let clock = Arc::new(ManualClock::new(start()));
     let source = Arc::new(FakeSource::default());
     let cache = Arc::new(FakeCache::default());
     let engine = PolicyEngine::new(
@@ -158,7 +162,7 @@ fn key() -> DeviceKey {
     DeviceKey::new("synthetic123", "synthetic-device-01")
 }
 
-fn block(h: &Harness, exp: Option<OffsetDateTime>) {
+fn block(h: &Harness, exp: Option<Timestamp>) {
     h.source
         .blocks
         .lock()
@@ -215,7 +219,7 @@ async fn l1_expires_and_l2_serves_within_its_ttl() {
 async fn block_expiry_is_respected_on_every_hit() {
     let h = harness();
     h.engine.refresh_epoch().await.unwrap();
-    let exp = h.clock.now() + time::Duration::seconds(2);
+    let exp = h.clock.now() + SignedDuration::from_secs(2);
     block(&h, Some(exp));
     assert!(matches!(
         h.engine.decide(&key()).await,
@@ -422,7 +426,7 @@ async fn total_deadline_bounds_lookup() {
         async fn find_active(
             &self,
             _: &DeviceKey,
-            _: OffsetDateTime,
+            _: Timestamp,
         ) -> Result<Option<ActiveBlock>, StoreError> {
             std::future::pending().await
         }
@@ -434,7 +438,7 @@ async fn total_deadline_bounds_lookup() {
     s.lookup_deadline = Duration::from_millis(50);
     let engine = PolicyEngine::new(
         s,
-        Arc::new(ManualClock::new(datetime!(2026-01-01 00:00 UTC))),
+        Arc::new(ManualClock::new(start())),
         Some(Arc::new(Slow)),
         None,
         Arc::new(Metrics::default()),

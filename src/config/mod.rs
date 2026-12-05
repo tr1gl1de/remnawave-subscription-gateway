@@ -2,11 +2,18 @@
 //!
 //! Invalid values fail startup with a message naming the variable; they are never silently
 //! replaced by defaults. Framework settings (`SERVER_*`, `APP_*`, `LOG_*`) stay with Laravel.
+//!
+//! The framework's own sections that the gateway adjusts live next to this file, as Laravel's
+//! `#[config::section]` configuration files: `database.rs` and `redis.rs`.
+
+mod database;
+mod redis;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use url::Url;
+// `url::Url`, as the framework's HTTP transport re-exports it.
+use laravel::http::client::reqwest::Url;
 
 /// A problem with one environment variable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

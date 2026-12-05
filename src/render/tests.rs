@@ -120,7 +120,7 @@ fn headers_are_safe_and_cache_disabled() {
     );
     for (name, value) in &r.headers {
         assert!(
-            http::HeaderValue::from_str(value).is_ok(),
+            laravel::axum::http::HeaderValue::from_str(value).is_ok(),
             "{name} not a valid header value"
         );
         assert!(

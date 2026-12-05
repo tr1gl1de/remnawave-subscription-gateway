@@ -19,8 +19,8 @@ fn main() -> ExitCode {
             .await
             .unwrap();
         tokio::spawn(async move {
-            let r = axum::Router::new().fallback(async || "sub-ok");
-            axum::serve(l, r).await.ok();
+            let r = laravel::axum::Router::new().fallback(async || "sub-ok");
+            laravel::axum::serve(l, r).await.ok();
         });
         let addr = (app.config().server.host.clone(), app.config().server.port);
         app.serve(addr)

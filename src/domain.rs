@@ -1,9 +1,11 @@
 //! Identities and block records shared by the hot path and the management API.
 
+use std::fmt::Write as _;
+
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
-use uuid::Uuid;
 
 /// Remnawave's documented HWID format since panel v3.0.0: `^[a-zA-Z0-9=-]{10,64}$`.
 pub fn is_valid_hwid(value: &str) -> bool {
@@ -47,11 +49,20 @@ impl DeviceKey {
     }
 
     pub fn digest_hex(&self) -> String {
-        hex::encode(self.digest())
+        to_hex(&self.digest())
     }
 }
 
-/// A block as stored in PostgreSQL.
+/// Lowercase hexadecimal, for digests in cache keys and audit records.
+pub fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// A block as stored in PostgreSQL. Timestamps serialize as RFC 3339 UTC text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockRecord {
@@ -59,18 +70,15 @@ pub struct BlockRecord {
     pub short_id: String,
     pub hwid: String,
     pub reason: Option<String>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub expires_at: Option<OffsetDateTime>,
+    pub expires_at: Option<Timestamp>,
     pub response_override: Option<serde_json::Value>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: OffsetDateTime,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub version: i64,
 }
 
 impl BlockRecord {
-    pub fn is_active_at(&self, now: OffsetDateTime) -> bool {
+    pub fn is_active_at(&self, now: Timestamp) -> bool {
         self.expires_at.is_none_or(|e| e > now)
     }
 }
@@ -79,14 +87,13 @@ impl BlockRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveBlock {
     pub id: Uuid,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub expires_at: Option<OffsetDateTime>,
+    pub expires_at: Option<Timestamp>,
     pub response_override: Option<serde_json::Value>,
     pub version: i64,
 }
 
 impl ActiveBlock {
-    pub fn is_active_at(&self, now: OffsetDateTime) -> bool {
+    pub fn is_active_at(&self, now: Timestamp) -> bool {
         self.expires_at.is_none_or(|e| e > now)
     }
 }
@@ -131,5 +138,31 @@ mod tests {
         let b = DeviceKey::new("a", "bcdefghijkl");
         assert_ne!(a.digest(), b.digest());
         assert_eq!(a.digest(), DeviceKey::new("ab", "cdefghijkl").digest());
+    }
+
+    #[test]
+    fn hex_is_lowercase_and_padded() {
+        assert_eq!(to_hex(&[0x00, 0x0f, 0xab, 0xff]), "000fabff");
+        assert_eq!(DeviceKey::new("a", "b").digest_hex().len(), 64);
+    }
+
+    #[test]
+    fn timestamps_serialize_as_rfc3339() {
+        let b = ActiveBlock {
+            id: Uuid::nil(),
+            expires_at: Some("2026-01-02T03:04:05Z".parse().unwrap()),
+            response_override: None,
+            version: 1,
+        };
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(
+            json.contains("\"expires_at\":\"2026-01-02T03:04:05Z\""),
+            "{json}"
+        );
+        let back: ActiveBlock = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, b);
+        // Offsets other than Z are accepted, as RFC 3339 allows.
+        let other: ActiveBlock = serde_json::from_str(&json.replace('Z', "+00:00")).unwrap();
+        assert_eq!(other, b);
     }
 }
