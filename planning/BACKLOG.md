@@ -1,0 +1,26 @@
+# Backlog (task DAG)
+
+Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coordinator. Evidence = commit + commands run.
+
+| ID | Task | Deps | Owner | Status | Evidence / notes |
+|---|---|---|---|---|---|
+| G00 | Framework spike/scaffold | — | coordinator | DONE | laravel-rust 0.2.0 compiles; two listeners in one process verified (raw Axum 3020 + `Application::serve` 3021); `gateway list` shows framework commands; `gateway migrate --force` ran 2 migrations on PostgreSQL 18.6 |
+| G01 | Contracts/test harness, framework-first deps | G00 | opus | RUNNING | traits `BlockSource`/`DecisionCache`, `Clock`/`ManualClock`, config errors; dependency audit ADR-0002 |
+| G02 | PG migrations/repositories + integration tests | G01 | sonnet | TODO | migrations DONE; repository integration tests pending |
+| G03 | Proxy transport/router | G01 | sonnet | TODO | header/path/SSRF unit tests DONE; mock-upstream tests pending |
+| G04 | Client research & fixtures | G00 | haiku | RUNNING | research DONE (coordinator); golden fixtures validated by mihomo 1.19.34, xray 26.11.9, sing-box 1.14.6 |
+| G05 | Cache/fail policy | G01 | coordinator | DONE | 14 policy tests: L1/L2/PG, expiry, outage, breaker, epoch, AOF stale, race, deadline, bounded L1 |
+| G06 | Response renderers | G01,G04 | coordinator | DONE | Base64/raw/Xray/Mihomo/sing-box, golden fixtures, header safety |
+| G07 | Token lifecycle (service + CLI) | G01,G02 | opus | TODO | |
+| G08 | Block CRUD/bulk + audit (management API) | G02,G05 | opus | TODO | |
+| G09 | Settings/overrides/preview | G02,G06 | sonnet | TODO | merge/validation/snapshot DONE; HTTP layer pending |
+| G10 | Deployment/TLS examples | G00 | sonnet | RUNNING | |
+| G11 | CI/docs site scaffolding | G00 | sonnet | RUNNING | |
+| G12 | Integrate listeners/hot path | G03,G05,G06,G07,G08,G09 | opus | TODO | |
+| G13 | OpenAPI/export/TS | G12 | sonnet | TODO | |
+| G14 | E2E outage and benchmark | G10,G12 | sonnet | TODO | env blocker: Docker bridge/host networking hangs on the dev host; use `--network container:` |
+| G15 | Final docs/release validation | G11,G13,G14 | opus | TODO | |
+
+## Known blockers
+- Dev host: Docker published ports and container↔container bridge traffic hang. Workaround: shared network namespace (`docker run --network container:<pg>`).
+- Owner decisions pending: license (Apache-2.0 proposed), stable release, production deploy.
