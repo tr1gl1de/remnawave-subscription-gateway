@@ -6,8 +6,10 @@ pub mod config;
 pub mod domain;
 pub mod metrics;
 pub mod policy;
+pub mod proxy;
 pub mod render;
 pub mod settings;
+pub mod storage;
 
 mod app;
 pub use app::configure;
