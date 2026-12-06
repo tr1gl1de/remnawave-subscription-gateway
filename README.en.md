@@ -4,6 +4,8 @@
 
 A self-hosted gateway in front of the [Remnawave](https://docs.rw) subscription page. It proxies subscription requests transparently and, for devices you block by exact `(shortId, HWID)`, answers with a valid placeholder subscription (HTTP 200) instead of the real nodes. A separate HTTPS management API controls the blocks. Built on the official [Laravel for Rust](https://laravel.com/rust/docs/installation) framework.
 
+Documentation: [site](https://tr1gl1de.github.io/remnawave-subscription-gateway/en/) · [API reference (OpenAPI)](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/) · [wiki](https://github.com/tr1gl1de/remnawave-subscription-gateway/wiki). The site and wiki follow the `dev` branch.
+
 ## What it is not
 
 - It does **not** revoke access at device level. A block replaces the nodes the client receives on its next subscription refresh. Already exported credentials keep working and active tunnels are not terminated.

@@ -4,6 +4,8 @@ English: [README.en.md](README.en.md)
 
 Самостоятельно размещаемый шлюз перед страницей подписки [Remnawave](https://docs.rw). Он прозрачно проксирует запросы подписки, а для устройств, которые вы заблокировали по точной паре `(shortId, HWID)`, вместо настоящих нод отвечает валидной подпиской-заглушкой (HTTP 200). Отдельный HTTPS API управления управляет блокировками. Построен на официальном фреймворке [Laravel for Rust](https://laravel.com/rust/docs/installation).
 
+Документация: [сайт](https://tr1gl1de.github.io/remnawave-subscription-gateway/) · [справочник API (OpenAPI)](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/) · [вики](https://github.com/tr1gl1de/remnawave-subscription-gateway/wiki). Сайт и вики отражают ветку `dev`.
+
 ## Чем шлюз не является
 
 - Он **не** отзывает доступ на уровне устройства. Блокировка заменяет ноды, которые клиент получает при следующем обновлении подписки. Уже экспортированные учётные данные продолжают работать, активные туннели не разрываются.
