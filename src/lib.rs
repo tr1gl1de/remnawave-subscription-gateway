@@ -12,6 +12,7 @@ pub mod routes;
 pub mod services;
 pub mod settings;
 pub mod storage;
+pub mod subscription;
 
 mod app;
 pub use app::configure;
