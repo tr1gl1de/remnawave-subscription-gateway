@@ -18,7 +18,7 @@ x-logging: &logging
 
 services:
   gateway:
-    image: ghcr.io/tr1gl1de/remnawave-subscription-gateway:dev
+    image: ghcr.io/tr1gl1de/remnawave-subscription-gateway:0.1.0
     restart: unless-stopped
     <<: *logging
     environment:

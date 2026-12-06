@@ -4,7 +4,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
-Planned as the first release, `0.1.0`. Not released or tagged yet; images exist only as development builds (`dev`, `sha-<short sha>`).
+## [0.1.0] - 2026-12-07
+
+First release. Images: `ghcr.io/tr1gl1de/remnawave-subscription-gateway:0.1.0` (also `0.1`, `latest`), linux/amd64 and linux/arm64. Migrations: the initial schema, applied automatically at start (`AUTO_MIGRATE=true`).
 
 ### Added
 
@@ -17,8 +19,13 @@ Planned as the first release, `0.1.0`. Not released or tagged yet; images exist 
 - Startup that serves immediately and brings storage up in the background, with automatic migrations (`AUTO_MIGRATE=true`) and jittered backoff.
 - `/healthz`, `/readyz` and Prometheus `/metrics` on the management listener: decision, cache, breaker and fail-open counters, readiness gauges, and latency histograms for policy lookups and the upstream.
 - Offline OpenAPI export (`openapi:export`, `scripts/openapi-export.sh`: JSON, YAML, HTML, TypeScript types).
+- `install.sh` (ru/en, colored): installs the Compose stack without starting it, autodetects the Remnawave network, Subscription Page and `CUSTOM_SUB_PREFIX`, finds or optionally issues a certificate for the API domain, `--upgrade` (backups, only `GATEWAY_IMAGE` changes, new keys appended), and for the `upstream json` setup switches the Remnawave Nginx after confirmation with a backup first, `nginx -t` with automatic restore and `--rollback-nginx`.
+- Documentation in Russian (default) and English, published to GitHub Pages with the OpenAPI reference, mirrored to the GitHub wiki; ready-to-copy `docker-compose.example.yml`.
 - Docker image, Compose bundle with PostgreSQL 18.6 and Valkey 9.1.2, Nginx examples for fail-open and fail-closed, end-to-end suite (`scripts/e2e.sh`), k6 benchmark harness (`scripts/bench.sh`), CI, documentation site.
 
 ### Not verified
 
 - No VPN client was tested on a real device, and the gateway was not run against a real Remnawave installation; see [Compatibility](docs/compatibility.md) and the [release checklist](docs/operate/release-checklist.md).
+
+[Unreleased]: https://github.com/tr1gl1de/remnawave-subscription-gateway/compare/v0.1.0...dev
+[0.1.0]: https://github.com/tr1gl1de/remnawave-subscription-gateway/releases/tag/v0.1.0
