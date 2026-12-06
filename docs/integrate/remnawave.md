@@ -8,7 +8,7 @@ after:  client -> Nginx -> gateway :3020 -> Subscription Page :3010
                    \-> gateway-api.example.com -> gateway :3021 (/api/v1/ only)
 ```
 
-Допущения: Nginx работает в режиме host network и обращается к портам на loopback (эталонная конфигурация). Если ваш Nginx находится в bridge-сети, подключите его к сети шлюза и используйте DNS-имена Docker вместо `127.0.0.1`. См. [эталонные примеры](https://github.com/OWNER/remnawave-subscription-gateway/tree/main/examples/remnawave) (`before/` и `after/`). TLS описан в разделе [TLS](tls.md).
+Допущения: Nginx работает в режиме host network и обращается к портам на loopback (эталонная конфигурация). Если ваш Nginx находится в bridge-сети, подключите его к сети шлюза и используйте DNS-имена Docker вместо `127.0.0.1`. См. [эталонные примеры](https://github.com/tr1gl1de/remnawave-subscription-gateway/tree/dev/examples/remnawave) (`before/` и `after/`). TLS описан в разделе [TLS](tls.md).
 
 Никогда не выполняйте `docker compose down -v` на установке с данными: это удалит тома.
 
@@ -91,7 +91,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 | Пользователи остаются подключёнными при сбое шлюза | `nginx/fail-open.conf` | `true` |
 | Блокировки никогда не обходятся | `nginx/fail-closed.conf` | `false` |
 
-Резервный маршрут Nginx не читает `FAIL_OPEN_ENABLED`; правила (без повтора намеренного 503, без перехвата `444`, без резервного маршрута для управления) описаны в [nginx/README.md](https://github.com/OWNER/remnawave-subscription-gateway/blob/main/deploy/nginx/README.md). Объедините апстримы `subscription_gateway` / `gateway_management` и серверы `sub.*` и `gateway-api.*` со своей конфигурацией, сохранив блоки панели, затем выполните:
+Резервный маршрут Nginx не читает `FAIL_OPEN_ENABLED`; правила (без повтора намеренного 503, без перехвата `444`, без резервного маршрута для управления) описаны в [nginx/README.md](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/deploy/nginx/README.md). Объедините апстримы `subscription_gateway` / `gateway_management` и серверы `sub.*` и `gateway-api.*` со своей конфигурацией, сохранив блоки панели, затем выполните:
 
 ```bash
 docker exec remnawave-nginx nginx -t && docker exec remnawave-nginx nginx -s reload

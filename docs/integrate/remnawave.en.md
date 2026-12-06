@@ -8,7 +8,7 @@ after:  client -> Nginx -> gateway :3020 -> Subscription Page :3010
                    \-> gateway-api.example.com -> gateway :3021 (/api/v1/ only)
 ```
 
-Assumptions: Nginx runs in host network mode and reaches loopback ports (the reference setup). If your Nginx is on a bridge network, attach it to the gateway's network and use Docker DNS names instead of `127.0.0.1`. See the [reference examples](https://github.com/OWNER/remnawave-subscription-gateway/tree/main/examples/remnawave) (`before/` and `after/`). TLS is covered in [TLS](tls.md).
+Assumptions: Nginx runs in host network mode and reaches loopback ports (the reference setup). If your Nginx is on a bridge network, attach it to the gateway's network and use Docker DNS names instead of `127.0.0.1`. See the [reference examples](https://github.com/tr1gl1de/remnawave-subscription-gateway/tree/dev/examples/remnawave) (`before/` and `after/`). TLS is covered in [TLS](tls.md).
 
 Never run `docker compose down -v` on an installation with data: it deletes the volumes.
 
@@ -91,7 +91,7 @@ You should get the same status and body as through the current Nginx. Do not pas
 | Users stay connected during a gateway outage | `nginx/fail-open.conf` | `true` |
 | Blocks are never bypassed | `nginx/fail-closed.conf` | `false` |
 
-Nginx fallback does not read `FAIL_OPEN_ENABLED`; read [nginx/README.md](https://github.com/OWNER/remnawave-subscription-gateway/blob/main/deploy/nginx/README.md) for the rules (no retry of intentional 503, dropped `444` interception, no management fallback). Merge the `subscription_gateway` / `gateway_management` upstreams and the `sub.*` and `gateway-api.*` servers into your config, keeping your panel blocks, then:
+Nginx fallback does not read `FAIL_OPEN_ENABLED`; read [nginx/README.md](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/deploy/nginx/README.md) for the rules (no retry of intentional 503, dropped `444` interception, no management fallback). Merge the `subscription_gateway` / `gateway_management` upstreams and the `sub.*` and `gateway-api.*` servers into your config, keeping your panel blocks, then:
 
 ```bash
 docker exec remnawave-nginx nginx -t && docker exec remnawave-nginx nginx -s reload

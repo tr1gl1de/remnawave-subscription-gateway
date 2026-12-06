@@ -17,6 +17,7 @@
 - [ ] Локально, на том же коммите: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (с `GATEWAY_TEST_DATABASE_URL` и `GATEWAY_TEST_REDIS_URL`, см. [Contributing](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CONTRIBUTING.md)).
 - [ ] `docker build -t rsg:e2e . && scripts/e2e.sh` проходит (настоящие PostgreSQL и Valkey, мок-апстрим, nginx).
 - [ ] `scripts/validate-deploy.sh` проходит (`docker compose config` и `nginx -t` для обоих режимов).
+- [ ] В `deploy/docker-compose.example.yml` (готовый compose из [установки](../install/docker-compose.md)) образ закреплён на `X.Y.Z`: `image: ghcr.io/tr1gl1de/remnawave-subscription-gateway:X.Y.Z`. Задача `verify` в `release.yml` не пропустит релиз без этого.
 - [ ] `CHANGELOG.md`: перенесите `[Unreleased]` в `[X.Y.Z] - <date>`; отметьте миграции и несовместимые изменения.
 - [ ] В [матрице совместимости](../compatibility.md) указано только то, что было проверено; ни одна строка не говорит «протестировано» без записанного прогона.
 - [ ] В диффе нет настоящих доменов, IP, токенов и учётных данных (только `example.com`, `203.0.113.0/24`).

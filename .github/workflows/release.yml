@@ -22,6 +22,14 @@ jobs:
         run: |
           git fetch origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Ready-to-copy compose example pins this release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          grep -qx "    image: ghcr.io/${GITHUB_REPOSITORY}:${TAG#v}" deploy/docker-compose.example.yml || {
+            echo "::error::deploy/docker-compose.example.yml must use image tag ${TAG#v} (see docs/operate/release-checklist.md)"
+            exit 1
+          }
 
   # Each platform builds natively (no QEMU), pushes by digest; `image` merges the manifest.
   build:

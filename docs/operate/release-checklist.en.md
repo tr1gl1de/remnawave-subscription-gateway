@@ -17,6 +17,7 @@ Both build `linux/amd64` and `linux/arm64` with SBOM and provenance attestations
 - [ ] Locally, on the same commit: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (with `GATEWAY_TEST_DATABASE_URL` and `GATEWAY_TEST_REDIS_URL`, see [Contributing](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CONTRIBUTING.md)).
 - [ ] `docker build -t rsg:e2e . && scripts/e2e.sh` passes (real PostgreSQL and Valkey, mock upstream, nginx).
 - [ ] `scripts/validate-deploy.sh` passes (`docker compose config` and `nginx -t` for both modes).
+- [ ] `deploy/docker-compose.example.yml` (the ready-to-copy compose on the [install page](../install/docker-compose.md)) pins the image to `X.Y.Z`: `image: ghcr.io/tr1gl1de/remnawave-subscription-gateway:X.Y.Z`. The `verify` job in `release.yml` refuses the release otherwise.
 - [ ] `CHANGELOG.md`: move `[Unreleased]` to `[X.Y.Z] - <date>`; call out migrations and breaking changes.
 - [ ] The [compatibility matrix](../compatibility.md) states only what was verified; no row says tested without a recorded run.
 - [ ] No real domains, IPs, tokens or credentials in the diff (`example.com`, `203.0.113.0/24` only).

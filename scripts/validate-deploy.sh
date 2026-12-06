@@ -16,6 +16,13 @@ cp "$ROOT/deploy/.env.example" "$TMP/deploy/.env"
 docker compose -f "$TMP/deploy/docker-compose.yml" --env-file "$ROOT/deploy/.env.example" config -q
 echo "ok: compose"
 
+echo "== ready-to-copy example (docs/install): self-contained, image filled in"
+EX="$ROOT/deploy/docker-compose.example.yml"
+(cd "$TMP" && docker compose -f "$EX" config -q)
+grep -Eq '^    image: ghcr\.io/tr1gl1de/remnawave-subscription-gateway:[0-9A-Za-z.-]+$' "$EX"
+[ "$(grep -c CHANGE_ME_DB_PASSWORD "$EX" | tr -d ' ')" -ge 3 ] # comment + DATABASE_URL + POSTGRES_PASSWORD
+echo "ok: example"
+
 echo "== generating dummy certificate"
 mkdir -p "$TMP/live/example.com"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=example.com" \
