@@ -15,3 +15,5 @@ Notes:
 - Both sample subdomains sit under `example.com`, so a `example.com` + `*.example.com` certificate covers them. Unrelated domains need their own certificate (see `docs/integrate/tls.md`).
 - The panel cookie/query gate is illustrative; prefer stronger access control and avoid query credentials.
 - Do not run these against production without reading `docs/integrate/remnawave.md`.
+
+`upstream-json/` holds a second, smaller pair: the common Subscription Page setup with `upstream json { server 127.0.0.1:3010; }` (`before.conf`, `after.conf`, `nginx.diff`), shown in docs/install/docker-compose.md.

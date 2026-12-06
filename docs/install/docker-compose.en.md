@@ -126,6 +126,8 @@ docker inspect <nginx-container> --format '{{range .Mounts}}{{.Source}} -> {{.De
 
 The line ending in `.../conf.d/default.conf` (or naming your `nginx.conf`) has the path on the server on its left. Back it up first: `cp -a nginx.conf nginx.conf.pre-gateway`.
 
+If your `nginx.conf` sends subscriptions through `upstream json { server 127.0.0.1:3010; }` (a common Subscription Page setup), go straight to the [`upstream json` variant](#upstream-json): the changes there are shorter.
+
 **What to change.** Below is the difference between a typical Remnawave `nginx.conf` and the same file after the gateway is connected in fail-open mode (red `-` lines are removed, green `+` lines are added; your line numbers will differ):
 
 1. Subscription upstream: instead of the single `subscription_page` (`127.0.0.1:3010`), a `subscription_gateway` is declared: the gateway `127.0.0.1:3020` first, with the Subscription Page (`3010`) kept as the `backup` server. The same hunk adds the `gateway_management` upstream (management port `3021`) and the `limit_req_zone gateway_api` rate-limit zone for the API.
@@ -156,6 +158,34 @@ For fail-closed mode (blocks are never bypassed) the differences are: `subscript
     ```nginx
     --8<-- "examples/remnawave/after/remnawave/nginx.fail-closed.conf"
     ```
+
+#### Variant: `upstream json` { #upstream-json }
+
+A common Subscription Page setup: Nginx runs on the host network and the subscription domain is proxied to `upstream json`:
+
+```nginx
+upstream json {
+    server 127.0.0.1:3010;
+}
+```
+
+Then the subscription `server` block barely changes; there are three edits (domains and certificate paths below are examples, use your own):
+
+1. **`upstream json`**: the gateway `127.0.0.1:3020` becomes the first server and the Subscription Page `127.0.0.1:3010` stays as `backup`. If the gateway is down, subscriptions keep working directly, without blocks (fail-open). For fail-closed, remove the `backup` line.
+2. **The subscription domain's `location /`**: everything up to `proxy_send_timeout` stays; `proxy_read_timeout 60s`, `proxy_intercept_errors on` and `error_page ... @redirect` are replaced by short timeouts, `proxy_next_upstream error timeout` and `proxy_intercept_errors off`. The `location @redirect` block may stay; it is simply no longer used.
+3. **A new `server` for the management API** (`gateway-api.example.com` → `127.0.0.1:3021`, `/api/v1/` only). If your certificate covers `*.example.com`, reuse it; check with `openssl x509 -in fullchain.pem -noout -ext subjectAltName` (look for `DNS:*.example.com`). The API domain needs a DNS record pointing to this server and `MANAGEMENT_TRUSTED_HOSTS=gateway-api.example.com` in the gateway settings.
+
+```diff
+--8<-- "examples/remnawave/upstream-json/nginx.diff"
+```
+
+??? example "Full example after the changes (`upstream json`)"
+
+    ```nginx
+    --8<-- "examples/remnawave/upstream-json/after.conf"
+    ```
+
+Order: back up `nginx.conf` → `docker compose up -d` for the gateway and `curl -fsS http://127.0.0.1:3021/readyz` → check your own subscription through the gateway with `curl -sS -o /dev/null -w '%{http_code}\n' -H 'User-Agent: Happ/1.0' http://127.0.0.1:3020/<shortUuid>` (expect `200`) → edit → `nginx -t && nginx -s reload`. Rollback: restore the `nginx.conf.pre-gateway` copy and run `nginx -t && nginx -s reload` again.
 
 Test and apply: `nginx -t && nginx -s reload` (if Nginx runs in a container, run the same through `docker exec <nginx-container>`, for example `docker exec remnawave-nginx nginx -t`).
 

@@ -54,4 +54,13 @@ for mode in fail-open fail-closed; do
   echo "ok: $mode"
 done
 
+for f in before after; do
+  echo "== nginx -t (upstream-json $f)"
+  docker run --rm \
+    -v "$ROOT/examples/remnawave/upstream-json/$f.conf:/etc/nginx/conf.d/default.conf:ro" \
+    -v "$TMP/live/example.com:/etc/nginx/ssl/example.com:ro" \
+    "$NGINX_IMAGE" nginx -t
+  echo "ok: upstream-json $f"
+done
+
 echo "all checks passed"
