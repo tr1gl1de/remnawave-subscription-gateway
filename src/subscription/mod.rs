@@ -235,7 +235,10 @@ fn placeholder_response(gw: &Gateway, rendered: &Rendered, head: bool) -> Respon
 }
 
 async fn proxy(gw: &Gateway, req: Request<Body>, drop_conditionals: bool) -> Response<Body> {
-    match gw.upstream.forward(req, drop_conditionals).await {
+    let started = std::time::Instant::now();
+    let forwarded = gw.upstream.forward(req, drop_conditionals).await;
+    gw.metrics.upstream_seconds.observe(started.elapsed());
+    match forwarded {
         Ok(r) => {
             gw.metrics.upstream_responses.inc();
             r

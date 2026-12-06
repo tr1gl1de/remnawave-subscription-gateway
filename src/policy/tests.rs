@@ -463,3 +463,180 @@ async fn l1_is_bounded() {
     h.engine.l1_sync().await;
     assert!(h.engine.l1_entry_count() <= 10);
 }
+
+/// Simulate a Valkey restart that lost its data (no AOF, or entries written while it was down).
+fn valkey_restarted_empty(h: &Harness, epoch: Option<u64>) {
+    h.cache.entries.lock().unwrap().clear();
+    *h.cache.epoch.lock().unwrap() = epoch;
+    h.cache.down.store(false, Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn valkey_restart_during_database_outage_keeps_the_epoch_and_warm_l1() {
+    let h = harness();
+    h.source.epoch.store(7, Ordering::SeqCst);
+    assert_eq!(h.engine.refresh_epoch().await.unwrap(), 7);
+    block(&h, None);
+    assert!(matches!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::Database)
+    ));
+    settle().await;
+    h.source.down.store(true, Ordering::SeqCst);
+    h.cache.down.store(true, Ordering::SeqCst);
+    let _ = h.engine.refresh_epoch().await;
+    // Valkey comes back with no epoch key, with 0, and with an unrelated value; the periodic
+    // refresh runs after each while PostgreSQL stays down.
+    for restored in [None, Some(0), Some(99)] {
+        valkey_restarted_empty(&h, restored);
+        assert_eq!(h.engine.refresh_epoch().await.unwrap(), 7);
+        assert_eq!(h.engine.epoch().get(), Some(7));
+        assert!(h.engine.epoch().is_authoritative());
+        assert!(matches!(
+            h.engine.decide(&key()).await,
+            Outcome::Decided(Decision::Block(_), DecisionSource::L1)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn known_block_stays_enforced_for_the_whole_database_outage() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    block(&h, None);
+    assert!(matches!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::Database)
+    ));
+    settle().await;
+    h.source.down.store(true, Ordering::SeqCst);
+    // Valkey restarts and loses the L2 entry; then both L1 (5 s) and L2 (60 s) TTLs pass.
+    h.cache.down.store(true, Ordering::SeqCst);
+    let _ = h.engine.refresh_epoch().await;
+    valkey_restarted_empty(&h, None);
+    h.clock.advance(Duration::from_secs(120));
+    let _ = h.engine.refresh_epoch().await;
+    // Storage errors, then the open circuit breaker: the last confirmed block still holds.
+    for _ in 0..5 {
+        assert!(matches!(
+            h.engine.decide(&key()).await,
+            Outcome::Decided(Decision::Block(_), DecisionSource::StaleL1)
+        ));
+    }
+    assert_eq!(h.engine.metrics.l1_stale_blocks.get(), 5);
+    // Once PostgreSQL answers again, the authoritative answer replaces the stale one.
+    h.source.down.store(false, Ordering::SeqCst);
+    h.source.blocks.lock().unwrap().clear();
+    h.clock.advance(Duration::from_secs(6));
+    assert_eq!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Allow, DecisionSource::Database)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn known_block_is_enforced_when_the_lookup_deadline_is_exceeded() {
+    struct Hanging(AtomicBool);
+    #[async_trait]
+    impl BlockSource for Hanging {
+        async fn find_active(
+            &self,
+            _: &DeviceKey,
+            _: Timestamp,
+        ) -> Result<Option<ActiveBlock>, StoreError> {
+            if self.0.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(Some(ActiveBlock::synthetic(None)))
+        }
+        async fn decision_epoch(&self) -> Result<u64, StoreError> {
+            Ok(0)
+        }
+    }
+    let clock = Arc::new(ManualClock::new(start()));
+    let source = Arc::new(Hanging(AtomicBool::new(false)));
+    let mut s = settings();
+    s.database_timeout = Duration::from_secs(10);
+    s.lookup_deadline = Duration::from_millis(50);
+    let engine = PolicyEngine::new(
+        s,
+        clock.clone(),
+        Some(source.clone() as Arc<dyn BlockSource>),
+        None,
+        Arc::new(Metrics::default()),
+    );
+    engine.refresh_epoch().await.unwrap();
+    assert!(matches!(
+        engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::Database)
+    ));
+    source.0.store(true, Ordering::SeqCst);
+    clock.advance(Duration::from_secs(30));
+    assert!(matches!(
+        engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::StaleL1)
+    ));
+}
+
+#[tokio::test]
+async fn stale_allow_is_never_served_during_an_outage() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    assert_eq!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Allow, DecisionSource::Database)
+    );
+    settle().await;
+    h.source.down.store(true, Ordering::SeqCst);
+    h.cache.down.store(true, Ordering::SeqCst);
+    h.clock.advance(Duration::from_secs(10));
+    assert_eq!(
+        h.engine.decide(&key()).await,
+        Outcome::Unknown(UnknownReason::StorageUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn stale_block_respects_its_expiry_during_an_outage() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    let exp = h.clock.now() + SignedDuration::from_secs(30);
+    block(&h, Some(exp));
+    assert!(matches!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::Database)
+    ));
+    settle().await;
+    h.source.down.store(true, Ordering::SeqCst);
+    h.cache.down.store(true, Ordering::SeqCst);
+    h.clock.advance(Duration::from_secs(10));
+    assert!(matches!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::StaleL1)
+    ));
+    h.clock.advance(Duration::from_secs(25));
+    assert!(matches!(h.engine.decide(&key()).await, Outcome::Unknown(_)));
+}
+
+#[tokio::test]
+async fn stale_block_of_an_older_epoch_is_never_served() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    block(&h, None);
+    assert!(matches!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Block(_), DecisionSource::Database)
+    ));
+    settle().await;
+    // An unblock this process did not see (missed update) is learned by the periodic refresh.
+    h.source.blocks.lock().unwrap().clear();
+    h.source.epoch.store(1, Ordering::SeqCst);
+    assert_eq!(h.engine.refresh_epoch().await.unwrap(), 1);
+    h.source.down.store(true, Ordering::SeqCst);
+    h.cache.down.store(true, Ordering::SeqCst);
+    h.clock.advance(Duration::from_secs(10));
+    assert_eq!(
+        h.engine.decide(&key()).await,
+        Outcome::Unknown(UnknownReason::StorageUnavailable)
+    );
+}

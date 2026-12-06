@@ -207,6 +207,27 @@ wait_until 30 gw_ready
 mgmt GET /devices/blocked
 eq "PG restarted: management API recovers (200)" "$R_CODE" 200
 
+echo "== 5b. known block outlives cache TTLs and a Valkey restart during a PostgreSQL outage"
+gw_start -e FAIL_OPEN_ENABLED=true -e L1_CACHE_TTL_SECONDS=1 -e L2_CACHE_TTL_SECONDS=2 -e "MANAGEMENT_API_TOKEN=$BOOT"
+wait_until 90 gw_ready
+HS="$(hw stale)"; block "$HS" >/dev/null
+HN="$(hw neverseen)"; block "$HN" >/dev/null   # blocked, never looked up: unknown during the outage
+sub "/$SID" "$HS"
+chk "stale phase: block confirmed from PostgreSQL" "" is_placeholder
+pg_kill
+vk_kill; vk_start; wait_until 30 docker exec "$VKC" valkey-cli ping
+docker exec "$VKC" valkey-cli FLUSHALL >/dev/null # Valkey came back without its data
+s0="$(metric gateway_l1_stale_blocks_total)"
+sleep 3 # controlled wait: past both the L1 (1 s) and L2 (2 s) TTLs
+sub "/$SID" "$HS"
+chk "PG down, Valkey restarted empty, TTLs passed: known block still enforced" "" is_placeholder
+chk "stale-block counter increased" "" test "$(metric gateway_l1_stale_blocks_total)" != "$s0"
+sub "/$SID" "$HN"
+chk "PG down: a block never looked up is unknown -> fail-open proxied" "" is_real
+has "/metrics exports the lookup latency histogram" "$(dx curl -sS http://127.0.0.1:3021/metrics)" 'gateway_policy_lookup_seconds_bucket{le="+Inf"}'
+pg_start
+wait_until 90 gw_ready
+
 echo "== 6. storage outages, fail-closed"
 gw_start -e FAIL_OPEN_ENABLED=false -e L1_CACHE_TTL_SECONDS=30 -e "MANAGEMENT_API_TOKEN=$BOOT"
 wait_until 90 gw_ready

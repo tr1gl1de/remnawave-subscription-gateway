@@ -19,7 +19,7 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | G12 | Integrate listeners/hot path | G03,G05,G06,G07,G08,G09 | opus | DONE | subscription_hot_path 17, startup_init 6, startup_ops 5; real-binary E2E: auto-migrate, block/allow, fail-closed 503, PG-down recovery, SIGTERM |
 | G13 | OpenAPI/export/TS | G12 | sonnet | DONE | offline `openapi:export`; Redocly lint clean; openapi_contract 10 + openapi_errors 3; CI openapi job green |
 | G14 | E2E outage and benchmark | G10,G12 | sonnet | DONE | scripts/e2e.sh 89/89 (docker run in shared netns; compose not exercised); k6 results in bench/results/2026-12-06.md; image 187 MB |
-| G15 | Final docs/release validation | G11,G13,G14 | opus | RUNNING | |
+| G15 | Final docs/release validation | G11,G13,G14 | opus | DONE | Outage bug root-caused (TTL-bounded enforcement, not epoch/L1 loss) and fixed: known blocks stay enforced from L1 while storage cannot answer; 6 new policy tests (3 red first). CLIENT_FORMAT_RULES wired (config + hot path tests). Latency histograms gateway_policy_lookup_seconds / gateway_upstream_seconds. fmt, clippy -D warnings, cargo test green; 167 tests also green on real PostgreSQL 18.6 + Valkey 9.1.2; scripts/e2e.sh 94/94 on rsg:g15; validate-deploy.sh ok; mkdocs --strict + lychee --offline 0 errors; cargo deny check ok (0.22.3); release checklist in docs/operate/release-checklist.md |
 
 ## Known blockers
 - CI on GitHub: all 8 CI jobs green on dev (b7dea00).

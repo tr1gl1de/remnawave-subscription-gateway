@@ -16,7 +16,7 @@ Business behavior is developed test-first (red, green, refactor). Exploratory sp
 | Config | default `true`/`false`, malformed ENV, port and URL validation |
 | HWID | missing, invalid, malformed policy |
 | Decisions | allow, block, expiry across L1, L2, PostgreSQL; negative cache; TTL and bounds |
-| Failure | storage outage at startup, migration recovery, both stores down, circuit breaker, stale AOF recovery |
+| Failure | storage outage at startup, migration recovery, both stores down, circuit breaker, stale AOF recovery, known blocks enforced through an outage and a Valkey restart |
 | Concurrency | read/write and block/unblock races |
 | Settings | global/override inheritance, nulls, restart |
 | Rendering | response format, no real hosts, unknown user agent, conditional `304` and refresh restoration |
@@ -28,7 +28,7 @@ Business behavior is developed test-first (red, green, refactor). Exploratory sp
 
 `scripts/e2e.sh` starts real PostgreSQL 18.6 and Valkey 9.1.2, a mock Remnawave upstream (`tests/e2e/mock_upstream.py`, deterministic body, `ETag`, `If-None-Match` handling, request recording), the gateway image and nginx 1.30 with the `deploy/nginx` configs (only the listen port changed, self-signed certificates, `curl --resolve` for `Host` routing). It prints a PASS/FAIL table and exits non-zero on any failure. Build the image first: `docker build -t rsg:e2e .`.
 
-It covers first-start migrations, both token bootstrap paths, passthrough, blocking in all three formats, unblock refresh without `304`, expiry, PostgreSQL and Valkey outages with fail-open and fail-closed, recovery without a restart, Nginx fallback and fail-closed behavior, the management API through Nginx, token rotation with grace, and `/healthz`, `/readyz`, `/metrics`. Expiry uses one controlled 6 s wait; recovery is polled with a deadline.
+It covers first-start migrations, both token bootstrap paths, passthrough, blocking in all three formats, unblock refresh without `304`, expiry, PostgreSQL and Valkey outages with fail-open and fail-closed, recovery without a restart, Nginx fallback and fail-closed behavior, the management API through Nginx, token rotation with grace, and `/healthz`, `/readyz`, `/metrics`. Expiry uses one controlled 6 s wait and the outage enforcement of known blocks one 3 s wait (past short L1 and L2 TTLs, after a Valkey restart without data); recovery is polled with a deadline.
 
 Docker bridge networking hangs on the reference dev machine (WSL2), so every container joins one anchor container's network namespace (`--network container:<anchor>`) and talks over `127.0.0.1`. For that reason `deploy/docker-compose.yml` itself is **not** exercised end to end; the same images and environment run through `docker run`. Compose is only syntax-checked by `scripts/validate-deploy.sh`.
 

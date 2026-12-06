@@ -4,7 +4,7 @@
 
 1. Read the [changelog](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CHANGELOG.md) for breaking changes and migrations.
 2. Back up PostgreSQL (the authoritative store, including token state, blocks and settings).
-3. Pin the new image tag in `docker-compose.yml` (stable semver tags; `dev` and `sha-*` tags are for testing only) and run `docker compose pull && docker compose up -d`.
+3. Set the new image tag in `GATEWAY_IMAGE` in `.env` (stable semver tags such as `0.1.0`; `dev` and `sha-*` tags are for testing only) and run `docker compose pull && docker compose up -d`.
 4. Migrations run on start when `AUTO_MIGRATE=true`; they are idempotent and safe to retry. Verify [health](health.md).
 
 Valkey holds only caches. It runs with AOF (`everysec`) and a volume, but its contents are never trusted over PostgreSQL after a restart; stale entries are discarded by an epoch namespace.

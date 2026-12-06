@@ -13,8 +13,9 @@ The gateway decides per request whether a device is blocked. When storage is hea
 Rules that hold in both modes:
 
 - A request **without an HWID always passes through**; the policy never answers it with a 503. Native Remnawave rules still apply.
-- A **known block** (a cache entry still within TTL) keeps being enforced during an outage.
+- A **known block** keeps being enforced during an outage. When no store can answer (error, open circuit breaker or `LOOKUP_DEADLINE_MS` exceeded), a block this process confirmed earlier is still answered with the placeholder, even after `L1_CACHE_TTL_SECONDS` and `L2_CACHE_TTL_SECONDS` have passed and even if Valkey restarted empty. It holds as long as the entry stays in the in-process cache (block entries leave only when `L1_CACHE_MAX_ENTRIES` is reached), until the block's `expiresAt`, and only while no newer decision epoch is known; a gateway restart forgets it. This is safe because blocks cannot be removed while PostgreSQL is down (the management API fails closed). Allows are never served this way: an unknown decision for an allowed device follows the mode above. `gateway_l1_stale_blocks_total` counts these answers.
 - An unknown decision is **never cached as allow**; the next request tries again, guarded by the circuit breaker.
+- A block the process never looked up before the outage is unknown, unless Valkey still holds it within `L2_CACHE_TTL_SECONDS`.
 - Placeholder rendering does not depend on storage: a confirmed block is answered locally even if configuration cannot be refreshed (last valid snapshot, then built-in defaults).
 - The management API always fails closed: without PostgreSQL it returns `503`, never a false success.
 
