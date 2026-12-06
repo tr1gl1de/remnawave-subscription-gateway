@@ -8,7 +8,8 @@
 # The only required input is the management API domain (asked if missing). Everything else is
 # autodetected. Certificates and the Remnawave Nginx config are only read, never changed.
 # Output is available in Russian and English (--lang ru|en); colors only on a terminal.
-# Documentation: docs/install/docker-compose.md
+# Upgrade of an existing installation: sudo bash install.sh --upgrade (never restarts anything).
+# Documentation: docs/install/docker-compose.md, docs/operate/upgrades.md
 set -euo pipefail
 
 REPO="tr1gl1de/remnawave-subscription-gateway"
@@ -30,6 +31,7 @@ EMAIL=""
 WEBROOT=""
 STAGING=0
 CERT_ISSUED=0
+UPGRADE=0
 
 TMP=""
 cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; return 0; }
@@ -214,6 +216,56 @@ M_en[ns_start]="Start the gateway and check it:"
 M_ru[ns_start]="Запустите шлюз и проверьте его:"
 M_en[ns_token]="Then create an API token:";      M_ru[ns_token]="Затем создайте токен API:"
 
+M_en[err_upgrade_conflict]="--upgrade cannot be combined with %s"
+M_ru[err_upgrade_conflict]="--upgrade нельзя сочетать с %s"
+M_en[u_step_1]="1/4 Checking the installation";  M_ru[u_step_1]="1/4 Проверка установки"
+M_en[u_step_2]="2/4 Downloading files";          M_ru[u_step_2]="2/4 Загрузка файлов"
+M_en[u_step_3]="3/4 Backup and update";          M_ru[u_step_3]="3/4 Резервные копии и обновление"
+M_en[u_step_4]="4/4 Done";                       M_ru[u_step_4]="4/4 Готово"
+M_en[err_up_noinstall]="no installation found in %s (docker-compose.yml and .env are required); install first: sudo bash install.sh"
+M_ru[err_up_noinstall]="в %s не найдена установка (нужны docker-compose.yml и .env); сначала установите: sudo bash install.sh"
+M_en[ok_up_found]="Existing installation: %s"
+M_ru[ok_up_found]="Найдена установка: %s"
+M_en[ok_up_domain]="API domain (from .env): %s"
+M_ru[ok_up_domain]="Домен API (из .env): %s"
+M_en[ok_up_image]="Current image: %s"
+M_ru[ok_up_image]="Текущий образ: %s"
+M_en[dry_up_plan]="would upgrade %s (channel: %s%s): back up docker-compose.yml and .env, replace docker-compose.yml, change only GATEWAY_IMAGE in .env, append missing keys; nothing is started"
+M_ru[dry_up_plan]="было бы обновлено %s (канал: %s%s): резервные копии docker-compose.yml и .env, замена docker-compose.yml, изменение только GATEWAY_IMAGE в .env, добавление недостающих ключей; ничего не запускается"
+M_en[u_dev_target]="the upgrade would use the dev channel (testing only), image %s:dev"
+M_ru[u_dev_target]="обновление пошло бы на канал dev (только тесты), образ %s:dev"
+M_en[ok_up_target]="Target image: %s"
+M_ru[ok_up_target]="Целевой образ: %s"
+M_en[info_up_same]="Already on the target image (%s); nothing changed. Use --force to refresh the files anyway."
+M_ru[info_up_same]="Уже установлен целевой образ (%s); ничего не изменено. Чтобы всё равно обновить файлы, используйте --force."
+M_en[ok_up_backup]="Backup: %s"
+M_ru[ok_up_backup]="Резервная копия: %s"
+M_en[ok_up_compose]="docker-compose.yml replaced"
+M_ru[ok_up_compose]="docker-compose.yml заменён"
+M_en[ok_up_env]=".env: only GATEWAY_IMAGE changed, every other value kept"
+M_ru[ok_up_env]=".env: изменён только GATEWAY_IMAGE, остальные значения сохранены"
+M_en[ok_up_added]=".env: keys added with default values: %s"
+M_ru[ok_up_added]=".env: добавлены ключи со значениями по умолчанию: %s"
+M_en[warn_up_missing_secret]="%s is missing in .env and has no usable default; set it yourself (see .env.example)"
+M_ru[warn_up_missing_secret]="%s отсутствует в .env и не имеет пригодного значения по умолчанию; задайте его сами (см. .env.example)"
+M_en[err_up_config]="docker compose config failed in %s after the update; restore the backups (%s, %s) and check the new files"
+M_ru[err_up_config]="docker compose config завершился ошибкой в %s после обновления; восстановите резервные копии (%s, %s) и проверьте новые файлы"
+M_en[sum_up_head]="Upgraded in %s (nothing was started or restarted)."
+M_ru[sum_up_head]="Обновлено в %s (ничего не запускалось и не перезапускалось)."
+M_en[k_image]="  image:         ";                M_ru[k_image]="  образ:         "
+M_en[k_backups]="  backups:       ";              M_ru[k_backups]="  копии:         "
+M_en[k_added]="  added keys:    ";                M_ru[k_added]="  новые ключи:   "
+M_en[k_domain_env]="  API domain:    ";            M_ru[k_domain_env]="  домен API:     "
+M_en[u_none]="none";                             M_ru[u_none]="нет"
+M_en[u_ns_pull]="Pull the new image and restart the stack (migrations are applied automatically at start; a rollback across a migration needs a PostgreSQL backup made before the upgrade):"
+M_ru[u_ns_pull]="Скачайте новый образ и перезапустите стек (миграции применяются автоматически при запуске; откат через миграцию требует резервной копии PostgreSQL, сделанной до обновления):"
+M_en[u_ns_check]="Check readiness:"
+M_ru[u_ns_check]="Проверьте готовность:"
+M_en[u_ns_rollback]="To roll back, restore the two backups and start again:"
+M_ru[u_ns_rollback]="Для отката верните две резервные копии и запустите снова:"
+M_en[u_ns_docs]="Details: docs/operate/upgrades.md"
+M_ru[u_ns_docs]="Подробнее: docs/operate/upgrades.md"
+
 default_lang() {
   case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in ru*) printf 'ru' ;; *) printf 'en' ;; esac
 }
@@ -275,6 +327,7 @@ usage() {
   if [ "$LANG_SEL" = ru ]; then
     cat <<'USAGE'
 Использование: sudo bash install.sh [параметры]
+               sudo bash install.sh --upgrade [--version X.Y.Z] [--channel release|dev] [--dir PATH]
 
 Устанавливает шлюз как Docker Compose-стек. Не запускает его.
 Без параметров скрипт спрашивает домен API управления, остальное определяет сам.
@@ -297,11 +350,17 @@ usage() {
   --lang ru|en          язык вывода (по умолчанию выбор при старте в терминале, иначе по локали)
   --no-color            без цветов (NO_COLOR тоже учитывается; вне терминала цветов нет никогда)
   --yes                 без вопросов: значения по умолчанию, ошибка, если не указан домен
+  --upgrade             обновить существующую установку: резервные копии docker-compose.yml и .env, новый
+                        docker-compose.yml, в .env меняется только GATEWAY_IMAGE и добавляются недостающие
+                        ключи; ничего не запускает и не перезапускает. Домен не спрашивается. Канал dev только
+                        явно (--channel dev), автоматического перехода на dev нет. Если образ уже целевой, ничего
+                        не меняется (кроме --force). Несовместим с --api-domain, --issue-cert, --fail-closed
   --help                этот текст
 USAGE
   else
     cat <<'USAGE'
 Usage: sudo bash install.sh [options]
+       sudo bash install.sh --upgrade [--version X.Y.Z] [--channel release|dev] [--dir PATH]
 
 Installs the gateway as a Docker Compose stack. Does not start it.
 With no options the script asks for the management API domain and detects the rest.
@@ -324,6 +383,11 @@ With no options the script asks for the management API domain and detects the re
   --lang ru|en          output language (default: asked at start on a terminal, otherwise from the locale)
   --no-color            plain output (NO_COLOR is respected too; there are never colors outside a terminal)
   --yes                 never prompt: use detected defaults, fail if the domain is missing
+  --upgrade             upgrade an existing installation: back up docker-compose.yml and .env, replace
+                        docker-compose.yml, change only GATEWAY_IMAGE in .env and append missing keys; never
+                        starts or restarts anything. Does not ask for the domain. The dev channel only with an
+                        explicit --channel dev (no automatic fallback). If the image is already the target,
+                        nothing changes (unless --force). Cannot be combined with --api-domain, --issue-cert, --fail-closed
   --help                this text
 USAGE
   fi
@@ -352,6 +416,7 @@ while [ $# -gt 0 ]; do
     --email) EMAIL="$val" ;;
     --webroot) WEBROOT="$val" ;;
     --staging) STAGING=1 ;;
+    --upgrade) UPGRADE=1 ;;
     --lang|--no-color) ;;   # handled before the loop
     --yes|-y) YES=1 ;;
     --help|-h) usage; exit 0 ;;
@@ -383,6 +448,154 @@ case "$DIR" in /*) ;; *) die err_dir_abs ;; esac
 [ "$ISSUE_CERT" -eq 0 ] || [ "$NO_ISSUE" -eq 0 ] || die err_issue_excl
 [ -z "$EMAIL" ] || [[ "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die err_email
 [ -z "$WEBROOT" ] || [[ "$WEBROOT" =~ ^/[A-Za-z0-9._/+@-]+$ ]] || die err_webroot
+
+if [ "$UPGRADE" -eq 1 ]; then
+  [ -z "$API_DOMAIN" ] || die err_upgrade_conflict --api-domain
+  [ "$ISSUE_CERT" -eq 0 ] || die err_upgrade_conflict --issue-cert
+  [ "$FAIL_CLOSED" -eq 0 ] || die err_upgrade_conflict --fail-closed
+fi
+
+# -------------------------------------------------------------- download helpers
+raw_base="https://raw.githubusercontent.com/${REPO}/dev/deploy"
+if [ -n "$VERSION" ]; then
+  rel_base="https://github.com/${REPO}/releases/download/v${VERSION}"
+else
+  rel_base="https://github.com/${REPO}/releases/latest/download"
+fi
+
+fetch() { curl -fsSL --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 10 -o "$2" "$1"; }
+
+get_release() {
+  fetch "$rel_base/docker-compose.yml" "$TMP/docker-compose.yml" &&
+  fetch "$rel_base/.env.example" "$TMP/.env.example" &&
+  fetch "$rel_base/SHA256SUMS" "$TMP/SHA256SUMS"
+}
+
+verify_release() {
+  local f
+  for f in docker-compose.yml .env.example; do
+    grep -Eq "^[0-9a-f]{64} [ *]${f//./\\.}\$" "$TMP/SHA256SUMS" || die err_sums_list "$f"
+  done
+  (cd "$TMP" && sha256sum --ignore-missing -c SHA256SUMS >/dev/null) || die err_checksum
+  if grep -q '^GATEWAY_IMAGE=.*:VERSION$' "$TMP/.env.example"; then die err_unpinned; fi
+}
+
+get_dev() {
+  warn warn_dev
+  fetch "$raw_base/docker-compose.yml" "$TMP/docker-compose.yml" || die err_dl "$raw_base/docker-compose.yml"
+  fetch "$raw_base/.env.example" "$TMP/.env.example" || die err_dl "$raw_base/.env.example"
+}
+
+kv() { printf '%s%s\n' "$(msg "$1")" "$(hb "$2")"; }
+env_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true; } # file key
+
+set_env() { # file key value: value goes through the environment, never through sed/shell
+  local f="$1" t
+  t="$(mktemp "$f.XXXXXX")"
+  K="$2" V="$3" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"]; d = 0 }
+    !d && index($0, k "=") == 1 { print k "=" v; d = 1; next }
+    { print }
+    END { if (!d) print k "=" v }' "$f" >"$t"
+  mv "$t" "$f"
+}
+
+# ------------------------------------------------------------------- upgrade
+if [ "$UPGRADE" -eq 1 ]; then
+  [ -f "$DIR/docker-compose.yml" ] && [ -f "$DIR/.env" ] || die err_up_noinstall "$DIR"
+  for tool in curl sha256sum awk; do
+    command -v "$tool" >/dev/null 2>&1 || die err_tool "$tool"
+  done
+  if [ "$DRY_RUN" -eq 1 ]; then step step_dry; else step u_step_1; fi
+  CUR_IMAGE="$(env_get "$DIR/.env" GATEWAY_IMAGE)"
+  ok ok_up_found "$(hb "$DIR")"
+  ok ok_up_domain "$(hb "$(env_get "$DIR/.env" MANAGEMENT_TRUSTED_HOSTS)")"
+  ok ok_up_image "$(hb "${CUR_IMAGE:-$(msg v_none)}")"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    line "$(msg dry_head)"
+    line "$(msg dry_up_plan "$(hb "$DIR")" "$CHANNEL" "${VERSION:+$(msg dry_version "$VERSION")}")"
+    if [ "$CHANNEL" = dev ]; then line "$(msg u_dev_target "$IMAGE_BASE")"; fi
+    exit 0
+  fi
+
+  step u_step_2
+  TMP="$(mktemp -d)"
+  if [ "$CHANNEL" = release ]; then
+    get_release || die err_dl_release "$rel_base"
+    verify_release
+    ok ok_dl_release
+    TARGET_IMAGE="$(env_get "$TMP/.env.example" GATEWAY_IMAGE)"
+  else
+    get_dev
+    ok ok_dl_dev
+    TARGET_IMAGE="${IMAGE_BASE}:dev"
+  fi
+  ok ok_up_target "$(hb "$TARGET_IMAGE")"
+
+  if [ "$CUR_IMAGE" = "$TARGET_IMAGE" ] && [ "$FORCE" -eq 0 ]; then
+    info info_up_same "$TARGET_IMAGE"
+    exit 0
+  fi
+
+  step u_step_3
+  umask 077
+  TS="$(date -u +%Y%m%dT%H%M%SZ)"
+  BACKUPS=()
+  backup() { # relative path inside $DIR; same mode, secrets stay 600
+    cp -p "$DIR/$1" "$DIR/$1.bak-$TS"
+    [ "$1" != .env ] || chmod 600 "$DIR/$1.bak-$TS"
+    BACKUPS+=("$DIR/$1.bak-$TS")
+    ok ok_up_backup "$(hb "$DIR/$1.bak-$TS")"
+  }
+  backup docker-compose.yml
+  backup .env
+  if [ -f "$DIR/nginx/gateway-api.conf" ]; then backup nginx/gateway-api.conf; fi
+
+  install -m 644 "$TMP/docker-compose.yml" "$DIR/docker-compose.yml"
+  ok ok_up_compose
+  set_env "$DIR/.env" GATEWAY_IMAGE "$TARGET_IMAGE"
+  ok ok_up_env
+
+  # Keys that exist in the new .env.example but not in .env: appended with the example defaults.
+  ADDED=()
+  while IFS= read -r l; do
+    key="${l%%=*}"
+    grep -q "^$key=" "$DIR/.env" && continue
+    if [[ "$l" == *REPLACE_* ]]; then warn warn_up_missing_secret "$key"; continue; fi
+    if [ "${#ADDED[@]}" -eq 0 ]; then printf '\n# added by install.sh --upgrade %s\n' "$TS" >>"$DIR/.env"; fi
+    printf '%s\n' "$l" >>"$DIR/.env"
+    ADDED+=("$key")
+  done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$TMP/.env.example" || true)
+  chmod 600 "$DIR/.env"
+  if [ "${#ADDED[@]}" -gt 0 ]; then ok ok_up_added "$(hb "${ADDED[*]}")"; fi
+
+  (cd "$DIR" && docker compose config -q >/dev/null 2>&1) || {
+    if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+      die err_up_config "$DIR" "$DIR/docker-compose.yml.bak-$TS" "$DIR/.env.bak-$TS"
+    fi
+  }
+
+  step u_step_4
+  line "$(msg sum_up_head "$(hb "$DIR")")"
+  kv k_domain_env "$(env_get "$DIR/.env" MANAGEMENT_TRUSTED_HOSTS)"
+  printf '%s%s%s\n' "$(msg k_image)" "$(hb "${CUR_IMAGE:-$(msg v_none)}")" " -> $(hb "$TARGET_IMAGE")"
+  kv k_backups "${BACKUPS[*]##*/}"
+  if [ "${#ADDED[@]}" -gt 0 ]; then kv k_added "${ADDED[*]}"; else kv k_added "$(msg u_none)"; fi
+  line ""
+  printf '%s%s%s\n' "$O_B" "$(msg ns_head)" "$O_0"
+  un=1
+  unum() { printf ' %s%d.%s %s\n' "$O_B" "$un" "$O_0" "$1"; un=$((un + 1)); }
+  unum "$(msg u_ns_pull)"
+  cmdl "cd $DIR && docker compose pull && docker compose up -d"
+  unum "$(msg u_ns_check)"
+  cmdl "curl -fsS http://127.0.0.1:3021/readyz"
+  unum "$(msg u_ns_rollback)"
+  cmdl "cd $DIR && cp -p .env.bak-$TS .env && cp -p docker-compose.yml.bak-$TS docker-compose.yml"
+  cmdl "docker compose up -d"
+  line ""
+  line "$(msg u_ns_docs)"
+  exit 0
+fi
 
 # ------------------------------------------------------------------ preflight
 if [ "$DRY_RUN" -eq 1 ]; then step step_dry; else step step_1; fi
@@ -580,20 +793,6 @@ fi
 # ---------------------------------------------------------------- download
 step step_2
 TMP="$(mktemp -d)"
-raw_base="https://raw.githubusercontent.com/${REPO}/dev/deploy"
-if [ -n "$VERSION" ]; then
-  rel_base="https://github.com/${REPO}/releases/download/v${VERSION}"
-else
-  rel_base="https://github.com/${REPO}/releases/latest/download"
-fi
-
-fetch() { curl -fsSL --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 10 -o "$2" "$1"; }
-
-get_release() {
-  fetch "$rel_base/docker-compose.yml" "$TMP/docker-compose.yml" &&
-  fetch "$rel_base/.env.example" "$TMP/.env.example" &&
-  fetch "$rel_base/SHA256SUMS" "$TMP/SHA256SUMS"
-}
 
 if [ "$CHANNEL" = release ]; then
   if ! get_release; then
@@ -603,18 +802,12 @@ if [ "$CHANNEL" = release ]; then
     warn warn_no_release
     CHANNEL=dev
   else
-    for f in docker-compose.yml .env.example; do
-      grep -Eq "^[0-9a-f]{64} [ *]${f//./\\.}\$" "$TMP/SHA256SUMS" || die err_sums_list "$f"
-    done
-    (cd "$TMP" && sha256sum --ignore-missing -c SHA256SUMS >/dev/null) || die err_checksum
-    if grep -q '^GATEWAY_IMAGE=.*:VERSION$' "$TMP/.env.example"; then die err_unpinned; fi
+    verify_release
     ok ok_dl_release
   fi
 fi
 if [ "$CHANNEL" = dev ]; then
-  warn warn_dev
-  fetch "$raw_base/docker-compose.yml" "$TMP/docker-compose.yml" || die err_dl "$raw_base/docker-compose.yml"
-  fetch "$raw_base/.env.example" "$TMP/.env.example" || die err_dl "$raw_base/.env.example"
+  get_dev
   ok ok_dl_dev
 fi
 
@@ -624,16 +817,6 @@ umask 077
 mkdir -p "$DIR/nginx"
 chmod 700 "$DIR"
 install -m 644 "$TMP/docker-compose.yml" "$DIR/docker-compose.yml"
-
-set_env() { # file key value: value goes through the environment, never through sed/shell
-  local f="$1" t
-  t="$(mktemp "$f.XXXXXX")"
-  K="$2" V="$3" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"]; d = 0 }
-    !d && index($0, k "=") == 1 { print k "=" v; d = 1; next }
-    { print }
-    END { if (!d) print k "=" v }' "$f" >"$t"
-  mv "$t" "$f"
-}
 
 ENV_STATE="$(msg env_created)"
 if [ -e "$DIR/.env" ]; then
@@ -819,8 +1002,6 @@ ok ok_nginx "$(hb "$DIR/nginx/gateway-api.conf")"
 (cd "$DIR" && docker compose config -q) || die err_compose_config "$DIR"
 
 # ------------------------------------------------------------------- summary
-kv() { printf '%s%s\n' "$(msg "$1")" "$(hb "$2")"; }
-
 step step_5
 line "$(msg sum_head "$(hb "$DIR")")"
 kv k_channel "$CHANNEL"

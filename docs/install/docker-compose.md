@@ -37,6 +37,7 @@ sudo bash install.sh
 | `--staging` | выключено | Тестовый CA Let's Encrypt (сертификат не доверенный). |
 | `--lang ru\|en` | выбор при старте | Язык вывода. В терминале скрипт сначала предлагает `1) Русский  2) English` (по умолчанию по локали, Enter принимает), без терминала берёт язык локали молча. |
 | `--no-color` | выключено | Вывод без цветов. Цвета включаются только в терминале и отключаются переменной `NO_COLOR` и `TERM=dumb`. |
+| `--upgrade` | выключено | Обновить существующую установку из `--dir` (нужны `docker-compose.yml` и `.env`): резервные копии `docker-compose.yml`, `.env` и `nginx/gateway-api.conf` с суффиксом `.bak-<UTC-время>`, новый `docker-compose.yml`, в `.env` меняется только `GATEWAY_IMAGE`, недостающие ключи из нового `.env.example` дописываются с комментарием `# added by install.sh --upgrade`. Домен не спрашивается, ничего не запускается и не перезапускается. Работает с `--version`, `--channel`, `--dir`, `--force`, `--dry-run`; `dev` только явным `--channel dev` (автоматического перехода нет). Если образ уже целевой, ничего не меняется (кроме `--force`). Не сочетается с `--api-domain`, `--issue-cert`, `--fail-closed`. Подробности: [Обновление скриптом](../operate/upgrades.md#upgrade-script). |
 | `--yes` | выключено | Без вопросов: значения по умолчанию, ошибка, если не указан домен. |
 
 ### Что делает скрипт
@@ -117,34 +118,48 @@ docker compose exec gateway gateway token:create   # токен API управл
 
 Сам Remnawave (панель, ноды, Subscription Page) не меняется, адреса подписок у пользователей остаются прежними. Меняется только Nginx: домен подписок теперь проксируется в шлюз (`127.0.0.1:3020`), а Subscription Page остаётся запасным сервером.
 
-Сделайте резервную копию конфигурации Nginx и замените upstream подписок:
+**Какой файл менять.** Это `nginx.conf` вашей установки Remnawave, тот файл, который смонтирован в контейнер Nginx. В [эталонном примере](https://github.com/tr1gl1de/remnawave-subscription-gateway/tree/dev/examples/remnawave) он лежит рядом с `docker-compose.yml` Remnawave и подключён строкой `./nginx.conf:/etc/nginx/conf.d/default.conf:ro` в контейнер `remnawave-nginx`; каталог установки на вашем сервере в документации не фиксируется. Найти файл можно так (подставьте имя вашего контейнера Nginx, его видно в `docker ps`):
 
-```nginx
-# было
-upstream subscription_page { server 127.0.0.1:3010; keepalive 32; }
-
-# стало: шлюз основной, Subscription Page — запасной (режим fail-open)
-upstream subscription_gateway {
-    server 127.0.0.1:3020 max_fails=1 fail_timeout=5s;
-    server 127.0.0.1:3010 backup;
-    keepalive 32;
-}
+```bash
+docker inspect <контейнер-nginx> --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'
 ```
 
-и в `location` домена подписок:
+В строке с `.../conf.d/default.conf` (или с вашим `nginx.conf`) слева стоит путь на сервере. Сначала сделайте резервную копию: `cp -a nginx.conf nginx.conf.pre-gateway`.
 
-```nginx
-proxy_pass http://subscription_gateway;    # было: http://subscription_page
-proxy_connect_timeout 1s;
-proxy_read_timeout 15s;
-proxy_next_upstream error timeout;
-proxy_next_upstream_tries 2;
-proxy_intercept_errors off;
+**Что изменить.** Ниже разница между типичным `nginx.conf` Remnawave и тем же файлом после подключения шлюза в режиме fail-open (красные строки `-` удаляются, зелёные `+` добавляются; номера строк у вас будут другими):
+
+1. Upstream подписок: вместо одного `subscription_page` (`127.0.0.1:3010`) объявлен `subscription_gateway`: сначала шлюз `127.0.0.1:3020`, а Subscription Page (`3010`) оставлена запасным сервером (`backup`). Там же добавлены upstream `gateway_management` (порт управления `3021`) и зона `limit_req_zone gateway_api` для ограничения частоты запросов к API.
+2. В `location /` домена подписок `proxy_pass` теперь указывает на `http://subscription_gateway`.
+3. В том же `location` заданы короткие таймауты и `proxy_next_upstream error timeout` с двумя попытками (при сбое шлюза запрос уходит на запасной сервер), `proxy_intercept_errors` выключен, а перехват ошибок через `error_page ... @redirect` и сам `location @redirect` удалены: ответы шлюза должны доходить до клиента как есть.
+4. В конце файла добавлен новый блок `server` для домена API управления (`gateway-api.example.com`): он отдаёт только `/api/v1/` и проксирует в `127.0.0.1:3021`. Замените домен и пути сертификата на свои.
+
+```diff
+--8<-- "examples/remnawave/nginx.fail-open.diff"
 ```
+
+Для режима fail-closed (блокировки не обходятся) отличия такие: в `subscription_gateway` нет запасного сервера `127.0.0.1:3010`, а вместо `proxy_next_upstream error timeout` и `proxy_next_upstream_tries` стоит `proxy_next_upstream off`. Выбор режима и его связь с `FAIL_OPEN_ENABLED` описаны в [Политике при сбоях](../configure/outage-policy.md).
+
+??? example "Разница для режима fail-closed"
+
+    ```diff
+    --8<-- "examples/remnawave/nginx.fail-closed.diff"
+    ```
+
+??? example "Полный nginx.conf после изменений (fail-open)"
+
+    ```nginx
+    --8<-- "examples/remnawave/after/remnawave/nginx.fail-open.conf"
+    ```
+
+??? example "Полный nginx.conf после изменений (fail-closed)"
+
+    ```nginx
+    --8<-- "examples/remnawave/after/remnawave/nginx.fail-closed.conf"
+    ```
 
 Проверьте и примените: `nginx -t && nginx -s reload` (если Nginx работает в контейнере, выполните то же через `docker exec <контейнер-nginx>`, например `docker exec remnawave-nginx nginx -t`).
 
-Полные конфигурации для режимов fail-open и fail-closed, отдельный домен для API управления (`gateway-api.example.com` → `127.0.0.1:3021`, только `/api/v1/`), проверка до переключения и откат описаны в разделе [Интеграция с Remnawave](../integrate/remnawave.md); сертификаты — в разделе [TLS](../integrate/tls.md).
+Порядок проверки до переключения, откат и пояснения к конфигурациям описаны в разделе [Интеграция с Remnawave](../integrate/remnawave.md); сертификаты — в разделе [TLS](../integrate/tls.md).
 
 ## Файлы релиза с `.env` { #release-files }
 

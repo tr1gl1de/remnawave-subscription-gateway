@@ -106,6 +106,27 @@ class Syntax(unittest.TestCase):
         out = d2w.convert_blocks("!!! note\n    Body\n")
         self.assertTrue(out.startswith("> **Note**\n>\n> Body"))
 
+    def test_details_becomes_html_details(self):
+        src = '??? example "Полный файл"\n\n    ```nginx\n    a;\n\n    b;\n    ```\n\nДальше\n'
+        out = d2w.convert_blocks(src)
+        self.assertIn("<details><summary>Полный файл</summary>", out)
+        self.assertIn("```nginx\na;\n\nb;\n```", out)
+        self.assertIn("</details>\n\nДальше", out)
+        self.assertNotIn("???", out)
+
+    def test_details_open_variant(self):
+        out = d2w.convert_blocks('???+ note "Т"\n    Текст\n')
+        self.assertIn("<details open><summary>Т</summary>", out)
+        self.assertIn("\nТекст\n", out)
+
+    def test_indented_snippet_in_details_keeps_indent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.conf").write_text("x;\n\ny;\n")
+            src = '??? example "T"\n\n    ```nginx\n    --8<-- "a.conf"\n    ```\n'
+            out = d2w.convert_blocks(d2w.expand_snippets(src, root))
+            self.assertIn("```nginx\nx;\n\ny;\n```", out)
+
     def test_heading_attr_id_stripped(self):
         self.assertEqual(d2w.convert_blocks("## Ошибки { #errors }\n"), "## Ошибки\n")
 

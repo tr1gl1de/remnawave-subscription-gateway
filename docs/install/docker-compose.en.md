@@ -37,6 +37,7 @@ After the first release the script is served from `https://github.com/tr1gl1de/r
 | `--staging` | off | Let's Encrypt staging CA (the certificate is not trusted). |
 | `--lang ru\|en` | asked at start | Output language. On a terminal the script first offers `1) Русский  2) English` (default from the locale, Enter accepts); without a terminal it silently uses the locale language. |
 | `--no-color` | off | Plain output. Colors appear only on a terminal and are disabled by `NO_COLOR` and `TERM=dumb`. |
+| `--upgrade` | off | Upgrade the existing installation in `--dir` (needs `docker-compose.yml` and `.env`): backups of `docker-compose.yml`, `.env` and `nginx/gateway-api.conf` with a `.bak-<UTC time>` suffix, a new `docker-compose.yml`, only `GATEWAY_IMAGE` changes in `.env`, and keys missing from the new `.env.example` are appended with a `# added by install.sh --upgrade` comment. It does not ask for the domain and never starts or restarts anything. Works with `--version`, `--channel`, `--dir`, `--force`, `--dry-run`; `dev` only with an explicit `--channel dev` (no automatic fallback). If the image is already the target, nothing changes (unless `--force`). Cannot be combined with `--api-domain`, `--issue-cert`, `--fail-closed`. Details: [Upgrade with the script](../operate/upgrades.md#upgrade-script). |
 | `--yes` | off | No prompts: defaults, fails if the domain is missing. |
 
 ### What the script does
@@ -117,34 +118,48 @@ Migrations run automatically at start. Never run `docker compose down -v` on an 
 
 Remnawave itself (panel, nodes, Subscription Page) does not change, and users keep their subscription URLs. Only Nginx changes: the subscription domain is proxied to the gateway (`127.0.0.1:3020`), with the Subscription Page as the backup server.
 
-Back up the Nginx configuration and replace the subscription upstream:
+**Which file to change.** It is the `nginx.conf` of your Remnawave installation, the file mounted into the Nginx container. In the [reference example](https://github.com/tr1gl1de/remnawave-subscription-gateway/tree/dev/examples/remnawave) it sits next to the Remnawave `docker-compose.yml` and is mounted by the line `./nginx.conf:/etc/nginx/conf.d/default.conf:ro` into the `remnawave-nginx` container; the installation directory on your server is not fixed by the documentation. To find the file (use the name of your Nginx container from `docker ps`):
 
-```nginx
-# before
-upstream subscription_page { server 127.0.0.1:3010; keepalive 32; }
-
-# after: gateway first, Subscription Page as backup (fail-open mode)
-upstream subscription_gateway {
-    server 127.0.0.1:3020 max_fails=1 fail_timeout=5s;
-    server 127.0.0.1:3010 backup;
-    keepalive 32;
-}
+```bash
+docker inspect <nginx-container> --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'
 ```
 
-and in the subscription domain's `location`:
+The line ending in `.../conf.d/default.conf` (or naming your `nginx.conf`) has the path on the server on its left. Back it up first: `cp -a nginx.conf nginx.conf.pre-gateway`.
 
-```nginx
-proxy_pass http://subscription_gateway;    # was: http://subscription_page
-proxy_connect_timeout 1s;
-proxy_read_timeout 15s;
-proxy_next_upstream error timeout;
-proxy_next_upstream_tries 2;
-proxy_intercept_errors off;
+**What to change.** Below is the difference between a typical Remnawave `nginx.conf` and the same file after the gateway is connected in fail-open mode (red `-` lines are removed, green `+` lines are added; your line numbers will differ):
+
+1. Subscription upstream: instead of the single `subscription_page` (`127.0.0.1:3010`), a `subscription_gateway` is declared: the gateway `127.0.0.1:3020` first, with the Subscription Page (`3010`) kept as the `backup` server. The same hunk adds the `gateway_management` upstream (management port `3021`) and the `limit_req_zone gateway_api` rate-limit zone for the API.
+2. In the subscription domain's `location /`, `proxy_pass` now points to `http://subscription_gateway`.
+3. The same `location` gets short timeouts and `proxy_next_upstream error timeout` with two tries (when the gateway fails, the request goes to the backup server), `proxy_intercept_errors` is turned off, and the error interception through `error_page ... @redirect` and the `location @redirect` itself are removed: gateway responses must reach the client as they are.
+4. A new `server` block for the management API domain (`gateway-api.example.com`) is added at the end: it serves only `/api/v1/` and proxies to `127.0.0.1:3021`. Replace the domain and the certificate paths with yours.
+
+```diff
+--8<-- "examples/remnawave/nginx.fail-open.diff"
 ```
+
+For fail-closed mode (blocks are never bypassed) the differences are: `subscription_gateway` has no `127.0.0.1:3010` backup server, and `proxy_next_upstream off` replaces `proxy_next_upstream error timeout` and `proxy_next_upstream_tries`. Choosing the mode and how it relates to `FAIL_OPEN_ENABLED` is described in [Outage policy](../configure/outage-policy.md).
+
+??? example "Difference for fail-closed mode"
+
+    ```diff
+    --8<-- "examples/remnawave/nginx.fail-closed.diff"
+    ```
+
+??? example "Full nginx.conf after the changes (fail-open)"
+
+    ```nginx
+    --8<-- "examples/remnawave/after/remnawave/nginx.fail-open.conf"
+    ```
+
+??? example "Full nginx.conf after the changes (fail-closed)"
+
+    ```nginx
+    --8<-- "examples/remnawave/after/remnawave/nginx.fail-closed.conf"
+    ```
 
 Test and apply: `nginx -t && nginx -s reload` (if Nginx runs in a container, run the same through `docker exec <nginx-container>`, for example `docker exec remnawave-nginx nginx -t`).
 
-Full fail-open and fail-closed configurations, a separate management API domain (`gateway-api.example.com` → `127.0.0.1:3021`, `/api/v1/` only), testing before the switch and rollback are in [Remnawave integration](../integrate/remnawave.md); certificates in [TLS](../integrate/tls.md).
+Testing before the switch, rollback and notes on the configurations are in [Remnawave integration](../integrate/remnawave.md); certificates in [TLS](../integrate/tls.md).
 
 ## Release files with `.env` { #release-files }
 

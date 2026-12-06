@@ -19,6 +19,7 @@ syntax (admonitions, attr_list heading ids) is converted. Standard library only.
 
 from __future__ import annotations
 
+import html
 import posixpath
 import re
 import sys
@@ -33,7 +34,7 @@ HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 ATTR_ID = re.compile(r"\s*\{\s*#([A-Za-z0-9_\-]+)[^}]*\}\s*$")
 LINK = re.compile(r"(?<!\!)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^)\s]+)((?:\s+\"[^\"]*\")?)\)")
 ADMONITION = re.compile(r'^(\s*)(!!!|\?\?\?\+?)\s+(\w[\w-]*)(?:\s+"([^"]*)")?\s*$')
-SNIPPET = re.compile(r'^\s*--8<--\s+"([^"]+)"\s*$')
+SNIPPET = re.compile(r'^(\s*)--8<--\s+"([^"]+)"\s*$')
 
 
 @dataclass
@@ -164,10 +165,11 @@ def expand_snippets(text: str, repo_root: Path) -> str:
     for line in text.splitlines():
         m = SNIPPET.match(line)
         if m:
-            target = (repo_root / m.group(1)).resolve()
+            indent = m.group(1)  # indented snippets (inside admonitions/details) keep their indent
+            target = (repo_root / m.group(2)).resolve()
             if repo_root.resolve() not in target.parents:
-                raise ValueError(f"snippet outside the repository: {m.group(1)}")
-            out.extend(target.read_text(encoding="utf-8").rstrip("\n").splitlines())
+                raise ValueError(f"snippet outside the repository: {m.group(2)}")
+            out.extend((indent + l).rstrip() for l in target.read_text(encoding="utf-8").rstrip("\n").splitlines())
         else:
             out.append(line)
     return "\n".join(out) + "\n"
@@ -195,7 +197,7 @@ def collect_headings(text: str) -> list[Heading]:
 
 
 def convert_blocks(text: str) -> str:
-    """Strip attr_list heading ids and turn admonitions into blockquotes."""
+    """Strip attr_list heading ids; admonitions become blockquotes, `???`/`???+` details become <details>."""
     lines = text.splitlines()
     out: list[str] = []
     in_fence = False
@@ -217,6 +219,26 @@ def convert_blocks(text: str) -> str:
             i += 1
             continue
         adm = ADMONITION.match(line)
+        if adm and adm.group(2).startswith("???"):
+            # pymdownx.details: collapsible block -> <details> (GitHub wiki renders it); ???+ is open.
+            indent, marker, kind, title = adm.groups()
+            title = title if title is not None else kind.capitalize()
+            i += 1
+            body: list[str] = []
+            while i < len(lines) and (not lines[i].strip() or lines[i].startswith(indent + "    ")):
+                body.append(lines[i][len(indent) + 4 :] if lines[i].strip() else "")
+                i += 1
+            while body and not body[-1].strip():
+                body.pop()
+            inner = convert_blocks("\n".join(body)).strip("\n")
+            open_attr = " open" if marker.endswith("+") else ""
+            out.append(f"{indent}<details{open_attr}><summary>{html.escape(title, quote=False)}</summary>")
+            out.append("")
+            out.extend(f"{indent}{l}".rstrip() for l in inner.splitlines())
+            out.append("")
+            out.append(f"{indent}</details>")
+            out.append("")
+            continue
         if adm:
             indent, _, kind, title = adm.groups()
             title = title if title is not None else kind.capitalize()

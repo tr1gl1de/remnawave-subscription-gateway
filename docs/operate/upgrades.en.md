@@ -1,5 +1,18 @@
 # Upgrades, backup and rollback
 
+## Upgrade with the script { #upgrade-script }
+
+For an installation made by the [`install.sh` script](../install/docker-compose.md#install-script), upgrade with one command:
+
+```bash
+sudo bash install.sh --upgrade            # latest release
+sudo bash install.sh --upgrade --version 0.2.0 --dir /opt/subscription-gateway
+```
+
+The script downloads the release files with `SHA256SUMS` verification, backs up `docker-compose.yml`, `.env` (mode 600) and `nginx/gateway-api.conf` as `<name>.bak-<UTC time>`, replaces `docker-compose.yml`, changes only `GATEWAY_IMAGE` in `.env`, and appends the keys that exist in the new `.env.example` but are missing in `.env`, with their default values (they are listed in the summary). It **never starts or restarts anything**: at the end it prints the `docker compose pull && docker compose up -d` commands, the `/readyz` check and the rollback commands. All options (`--dry-run`, `--force`, `--channel dev`) are in the [options table](../install/docker-compose.md#install-script). Still back up PostgreSQL before upgrading (step 2 below).
+
+The manual procedure below remains the reference one: it is how installations made without the script are upgraded.
+
 ## Upgrade
 
 1. Read the [changelog](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CHANGELOG.md) for breaking changes and migrations.
