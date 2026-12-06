@@ -1,12 +1,14 @@
 site_name: Remnawave Subscription Gateway
-site_description: Per-device (shortId, HWID) blocks in front of the Remnawave subscription page
+site_description: Блокировки отдельных устройств по (shortId, HWID) перед страницей подписки Remnawave
 repo_url: https://github.com/tr1gl1de/remnawave-subscription-gateway
+site_url: https://tr1gl1de.github.io/remnawave-subscription-gateway/
 edit_uri: edit/dev/docs/
 docs_dir: docs
 site_dir: site
 
 theme:
   name: material
+  language: ru
   features:
     - navigation.sections
     - navigation.top
@@ -14,12 +16,41 @@ theme:
     - search.suggest
 
 plugins:
-  - search
+  - search:
+      lang:
+        - ru
+        - en
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: ru
+          default: true
+          name: Русский
+          build: true
+          nav_translations:
+            Start: Начало
+            Integrate: Интеграция
+            Configure: Настройка
+            API: API
+            Compatibility: Совместимость
+            Operate: Эксплуатация
+            Contribute: Участие в разработке
+            ADRs: ADR
+        - locale: en
+          name: English
+          build: true
 
 markdown_extensions:
   - admonition
+  - attr_list
   - pymdownx.details
   - pymdownx.superfences
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
   - tables
   - toc:
       permalink: true
@@ -34,6 +65,7 @@ nav:
   - Start:
       - index.md
       - quickstart.md
+      - install/docker-compose.md
   - Integrate:
       - integrate/remnawave.md
       - integrate/tls.md

@@ -1,18 +1,18 @@
-# Upgrades, backup and rollback
+# Обновления, резервное копирование и откат
 
-## Upgrade
+## Обновление
 
-1. Read the [changelog](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CHANGELOG.md) for breaking changes and migrations.
-2. Back up PostgreSQL (the authoritative store, including token state, blocks and settings).
-3. Set the new image tag in `GATEWAY_IMAGE` in `.env` (stable semver tags such as `0.1.0`; `dev` and `sha-*` tags are for testing only) and run `docker compose pull && docker compose up -d`.
-4. Migrations run on start when `AUTO_MIGRATE=true`; they are idempotent and safe to retry. Verify [health](health.md).
+1. Прочитайте [журнал изменений](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CHANGELOG.md) на предмет несовместимых изменений и миграций.
+2. Сделайте резервную копию PostgreSQL (авторитетного хранилища, включая состояние токенов, блокировки и настройки).
+3. Задайте новый тег образа в `GATEWAY_IMAGE` в `.env` (стабильные semver-теги вроде `0.1.0`; теги `dev` и `sha-*` только для тестирования) и выполните `docker compose pull && docker compose up -d`.
+4. Миграции выполняются при запуске, если `AUTO_MIGRATE=true`; они идемпотентны и безопасны для повторного запуска. Проверьте [состояние](health.md).
 
-Valkey holds only caches. It runs with AOF (`everysec`) and a volume, but its contents are never trusted over PostgreSQL after a restart; stale entries are discarded by an epoch namespace.
+Valkey хранит только кэши. Он работает с AOF (`everysec`) и томом, но после перезапуска его содержимое никогда не ценится выше PostgreSQL; устаревшие записи отбрасываются пространством имён эпохи.
 
-## Backup and restore
+## Резервное копирование и восстановление
 
-Dump PostgreSQL regularly (`pg_dump`). A restore reverts token state and blocks to the backup time: tokens rotated since then are lost, and a still-set `MANAGEMENT_API_TOKEN` can re-initialize an empty database. After a restore, check `gateway token:status` and reset if needed.
+Регулярно делайте дамп PostgreSQL (`pg_dump`). Восстановление возвращает состояние токенов и блокировки ко времени резервной копии: токены, ротированные с тех пор, теряются, а всё ещё заданный `MANAGEMENT_API_TOKEN` может заново инициализировать пустую базу данных. После восстановления проверьте `gateway token:status` и при необходимости выполните сброс.
 
-## Rollback
+## Откат
 
-Switch the image tag back and restart. Migrations are forward-only; if a release states it contains a non-reversible migration, roll back by restoring the pre-upgrade backup. Rolling back the gateway never affects Remnawave. In the worst case, point Nginx directly at the subscription page to bypass the gateway.
+Верните прежний тег образа и перезапустите. Миграции только вперёд; если релиз указывает, что содержит необратимую миграцию, откатывайтесь восстановлением резервной копии, сделанной до обновления. Откат шлюза никогда не затрагивает Remnawave. В худшем случае направьте Nginx прямо на страницу подписки, чтобы обойти шлюз.

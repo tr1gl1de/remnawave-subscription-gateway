@@ -1,6 +1,6 @@
 # Remnawave Subscription Gateway
 
-The gateway sits between Nginx and the Remnawave subscription page. It forwards subscription requests unchanged, except for devices you have blocked by exact `(shortId, HWID)`: those get a valid placeholder subscription (HTTP 200) with your message instead of the real nodes.
+Шлюз стоит между Nginx и страницей подписки Remnawave. Он пересылает запросы подписки без изменений, за исключением устройств, которые вы заблокировали по точной паре `(shortId, HWID)`: такие устройства вместо настоящих нод получают валидную подписку-заглушку (HTTP 200) с вашим сообщением.
 
 ```text
 Before:  client -> Nginx -> subscription page -> Remnawave
@@ -9,21 +9,21 @@ After:   client -> Nginx -> gateway -> subscription page -> Remnawave
                               +-- blocked device: local placeholder, upstream not called
 ```
 
-## What it is not
+## Чем шлюз не является
 
-- Not device-level VPN revocation. A block takes effect when the client next refreshes its subscription. Exported credentials keep working and open tunnels are not terminated.
-- HWID is reported by the client. It is a practical identifier, not cryptographic device authentication.
-- Requests without an HWID always pass through.
-- No billing, multi-panel routing, automatic abuse detection, UI or user sync.
+- Это не отзыв доступа VPN на уровне устройства. Блокировка вступает в силу, когда клиент в следующий раз обновит подписку. Уже экспортированные учётные данные продолжают работать, открытые туннели не разрываются.
+- HWID сообщает сам клиент. Это практический идентификатор, а не криптографическая аутентификация устройства.
+- Запросы без HWID всегда проходят без проверки.
+- Нет биллинга, маршрутизации между несколькими панелями, автоматического обнаружения злоупотреблений, UI и синхронизации пользователей.
 
-## Where to go
+## Куда дальше
 
-| I want to | Page |
+| Что нужно сделать | Страница |
 |---|---|
-| Install it | [Quickstart](quickstart.md) |
-| Wire it into Remnawave and Nginx | [Remnawave](integrate/remnawave.md), [TLS](integrate/tls.md) |
-| Tune behavior | [Environment](configure/environment.md), [Outage policy](configure/outage-policy.md) |
-| Block devices from my backend | [API](api/index.md), [Authentication](api/authentication.md) |
-| Check tested versions | [Compatibility](compatibility.md) |
-| Run and troubleshoot | [Health](operate/health.md), [Troubleshooting](operate/troubleshooting.md), [Upgrades](operate/upgrades.md) |
-| Contribute | [Architecture](contribute/architecture.md), [Testing](contribute/testing.md) |
+| Установить шлюз | [Быстрый старт](quickstart.md) |
+| Подключить к Remnawave и Nginx | [Remnawave](integrate/remnawave.md), [TLS](integrate/tls.md) |
+| Настроить поведение | [Переменные окружения](configure/environment.md), [Политика при сбоях](configure/outage-policy.md) |
+| Блокировать устройства из своего бэкенда | [API](api/index.md), [Аутентификация](api/authentication.md) |
+| Проверить протестированные версии | [Совместимость](compatibility.md) |
+| Запускать и диагностировать | [Состояние и метрики](operate/health.md), [Диагностика](operate/troubleshooting.md), [Обновления](operate/upgrades.md) |
+| Участвовать в разработке | [Архитектура](contribute/architecture.md), [Тестирование](contribute/testing.md) |

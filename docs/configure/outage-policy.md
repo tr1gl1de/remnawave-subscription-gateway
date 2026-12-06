@@ -1,33 +1,33 @@
-# Outage policy
+# Политика при сбоях
 
-The gateway decides per request whether a device is blocked. When storage is healthy this is a cache lookup (L1, L2, then PostgreSQL). This page covers what happens when that decision cannot be obtained.
+Шлюз для каждого запроса решает, заблокировано ли устройство. Когда хранилище исправно, это поиск по кэшу (L1, L2, затем PostgreSQL). Эта страница описывает, что происходит, когда получить решение невозможно.
 
-## The two modes
+## Два режима
 
-| | `FAIL_OPEN_ENABLED=true` (default) | `FAIL_OPEN_ENABLED=false` |
+| | `FAIL_OPEN_ENABLED=true` (по умолчанию) | `FAIL_OPEN_ENABLED=false` |
 |---|---|---|
-| Decision known | Enforced | Enforced |
-| Decision unknown (storage down, deadline exceeded, circuit open) | Request is proxied to the real subscription | `503 Service Unavailable` |
-| Trade-off | Availability first; blocks are not enforced during the outage | Enforcement first; devices with a valid HWID cannot refresh during the outage |
+| Решение известно | Применяется | Применяется |
+| Решение неизвестно (хранилище недоступно, превышен дедлайн, circuit breaker разомкнут) | Запрос проксируется на настоящую подписку | `503 Service Unavailable` |
+| Компромисс | Приоритет доступности; блокировки во время сбоя не применяются | Приоритет применения блокировок; устройства с валидным HWID не могут обновить подписку во время сбоя |
 
-Rules that hold in both modes:
+Правила, действующие в обоих режимах:
 
-- A request **without an HWID always passes through**; the policy never answers it with a 503. Native Remnawave rules still apply.
-- A **known block** keeps being enforced during an outage. When no store can answer (error, open circuit breaker or `LOOKUP_DEADLINE_MS` exceeded), a block this process confirmed earlier is still answered with the placeholder, even after `L1_CACHE_TTL_SECONDS` and `L2_CACHE_TTL_SECONDS` have passed and even if Valkey restarted empty. It holds as long as the entry stays in the in-process cache (block entries leave only when `L1_CACHE_MAX_ENTRIES` is reached), until the block's `expiresAt`, and only while no newer decision epoch is known; a gateway restart forgets it. This is safe because blocks cannot be removed while PostgreSQL is down (the management API fails closed). Allows are never served this way: an unknown decision for an allowed device follows the mode above. `gateway_l1_stale_blocks_total` counts these answers.
-- An unknown decision is **never cached as allow**; the next request tries again, guarded by the circuit breaker.
-- A block the process never looked up before the outage is unknown, unless Valkey still holds it within `L2_CACHE_TTL_SECONDS`.
-- Placeholder rendering does not depend on storage: a confirmed block is answered locally even if configuration cannot be refreshed (last valid snapshot, then built-in defaults).
-- The management API always fails closed: without PostgreSQL it returns `503`, never a false success.
+- Запрос **без HWID всегда проходит**; политика никогда не отвечает на него 503. Собственные правила Remnawave продолжают действовать.
+- **Известная блокировка** продолжает применяться во время сбоя. Когда ни одно хранилище не может ответить (ошибка, разомкнутый circuit breaker или превышение `LOOKUP_DEADLINE_MS`), блокировка, которую этот процесс подтвердил ранее, по-прежнему получает ответ-заглушку, даже после истечения `L1_CACHE_TTL_SECONDS` и `L2_CACHE_TTL_SECONDS` и даже если Valkey перезапустился пустым. Это действует, пока запись остаётся в кэше процесса (записи блокировок уходят только при достижении `L1_CACHE_MAX_ENTRIES`), до `expiresAt` блокировки и только пока неизвестна более новая эпоха решений; перезапуск шлюза забывает её. Это безопасно, потому что блокировки нельзя снять, пока PostgreSQL недоступна (API управления закрывается при отказе, fail-closed). Разрешения так никогда не отдаются: неизвестное решение для разрешённого устройства подчиняется режиму выше. Такие ответы считает `gateway_l1_stale_blocks_total`.
+- Неизвестное решение **никогда не кэшируется как разрешение**; следующий запрос пробует снова под защитой circuit breaker.
+- Блокировка, которую процесс не запрашивал до сбоя, неизвестна, если только Valkey не хранит её в пределах `L2_CACHE_TTL_SECONDS`.
+- Формирование заглушки не зависит от хранилища: подтверждённая блокировка обслуживается локально, даже если конфигурацию нельзя обновить (последний валидный снимок, затем встроенные значения по умолчанию).
+- API управления всегда закрывается при отказе: без PostgreSQL оно возвращает `503`, но никогда не ложный успех.
 
-## Nginx fallback
+## Резервный маршрут Nginx
 
-Nginx handles the case where the gateway process itself is unreachable, independent of `FAIL_OPEN_ENABLED`:
+Nginx обрабатывает случай, когда сам процесс шлюза недоступен, независимо от `FAIL_OPEN_ENABLED`:
 
-- Fail-open: fall back to the subscription page directly.
-- Fail-closed: return an error.
+- Fail-open: переход напрямую на страницу подписки.
+- Fail-closed: возврат ошибки.
 
-Choose the Nginx behavior to match the mode you chose; examples are in [Remnawave integration](../integrate/remnawave.md) and [TLS](../integrate/tls.md). The external proxy must not retry an intentional blocked response or a fail-closed 503 against another upstream.
+Выбирайте поведение Nginx в соответствии с выбранным режимом; примеры есть в разделах [Интеграция с Remnawave](../integrate/remnawave.md) и [TLS](../integrate/tls.md). Внешний прокси не должен повторять намеренный ответ о блокировке или fail-closed 503 на другом апстриме.
 
-## Consistency note
+## Замечание о согласованности
 
-PostgreSQL is authoritative. After a block or unblock commits, caches are invalidated, so a refresh reflects it within a bounded window, not necessarily instantly. This is not a claim of immediate global consistency; a single gateway instance is the supported topology.
+PostgreSQL является авторитетным источником. После фиксации блокировки или разблокировки кэши сбрасываются, поэтому обновление отражает её в ограниченном окне, не обязательно мгновенно. Это не утверждение о немедленной глобальной согласованности; поддерживаемая топология — один экземпляр шлюза.

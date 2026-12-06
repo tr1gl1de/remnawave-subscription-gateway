@@ -98,10 +98,15 @@ jobs:
           cache-dependency-path: docs/requirements.txt
       - run: pip install -r docs/requirements.txt
       - run: mkdocs build --strict
-      # Offline: validates internal links and anchors in the built site; no external traffic.
+      # Offline: validates internal links in the built site (ru at the root, en under /en/); no external traffic.
+      # The language switcher links carry the site_url path prefix; remap it onto the local site directory.
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
-          args: --offline --no-progress --root-dir ${{ github.workspace }}/site site
+          args: >-
+            --offline --no-progress
+            --root-dir ${{ github.workspace }}/site
+            --remap '^(file://.*/site)/remnawave-subscription-gateway(.*)$ $1$2'
+            site
           fail: true
 
   docker:

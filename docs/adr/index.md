@@ -1,6 +1,6 @@
-# Architecture decision records
+# Записи архитектурных решений
 
-| ADR | Decision | Status |
+| ADR | Решение | Статус |
 |---|---|---|
-| [0001](0001-runtime-topology.md) | One process, two listeners; automatic background migrations | Accepted |
-| [0002](0002-framework-first-dependencies.md) | Framework facilities before third-party crates | Proposed |
+| [0001](0001-runtime-topology.md) | Один процесс, два listener; автоматические фоновые миграции | Accepted |
+| [0002](0002-framework-first-dependencies.md) | Возможности фреймворка раньше сторонних crate | Proposed |

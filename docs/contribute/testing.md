@@ -1,42 +1,42 @@
-# Testing
+# Тестирование
 
-Business behavior is developed test-first (red, green, refactor). Exploratory spikes and scaffolding are exempt but get regression tests afterwards. No coverage percentage is targeted; critical branches are.
+Бизнес-поведение разрабатывается сначала через тесты (red, green, refactor). Исследовательские спайки и каркас освобождены от этого, но затем получают регрессионные тесты. Процент покрытия не является целью; важны критические ветви.
 
-## Rules
+## Правила
 
-- Deterministic clock, injected storage and upstream interfaces, failure fakes.
-- Real PostgreSQL and Valkey (CI services or local containers via `GATEWAY_TEST_DATABASE_URL` and `GATEWAY_TEST_REDIS_URL`), a mock Remnawave server, never production connections.
-- No sleeps: use barriers and controlled time. Tests are independent and parallel-safe (isolated schemas and ports).
-- Tests with real devices or clients are manual and are reported as not tested until executed.
+- Детерминированные часы, внедряемые интерфейсы хранилища и апстрима, имитации сбоев.
+- Настоящие PostgreSQL и Valkey (сервисы CI или локальные контейнеры через `GATEWAY_TEST_DATABASE_URL` и `GATEWAY_TEST_REDIS_URL`), мок-сервер Remnawave, никогда не боевые подключения.
+- Без пауз `sleep`: используйте барьеры и управляемое время. Тесты независимы и безопасны для параллельного запуска (изолированные схемы и порты).
+- Тесты с реальными устройствами или клиентами выполняются вручную и считаются нетестированными, пока не выполнены.
 
-## Matrix
+## Матрица
 
-| Area | Cases |
+| Область | Случаи |
 |---|---|
-| Config | default `true`/`false`, malformed ENV, port and URL validation |
-| HWID | missing, invalid, malformed policy |
-| Decisions | allow, block, expiry across L1, L2, PostgreSQL; negative cache; TTL and bounds |
-| Failure | storage outage at startup, migration recovery, both stores down, circuit breaker, stale AOF recovery, known blocks enforced through an outage and a Valkey restart |
-| Concurrency | read/write and block/unblock races |
-| Settings | global/override inheritance, nulls, restart |
-| Rendering | response format, no real hosts, unknown user agent, conditional `304` and refresh restoration |
-| Proxy | path, query and header correctness, redirects, SSRF, hop-by-hop headers, secret redaction |
-| Auth | bootstrap, reset, rotate, grace, previous-token limits, concurrent rotation, CLI sync, no resurrection, unauthorized routes, management storage errors |
-| Delivery | Nginx fallback and fail-closed, OpenAPI offline generation and contract, Compose syntax, integration smoke |
+| Конфигурация | значения по умолчанию `true`/`false`, некорректный ENV, проверка портов и URL |
+| HWID | отсутствует, неверный, политика для некорректных |
+| Решения | разрешение, блокировка, истечение в L1, L2, PostgreSQL; негативный кэш; TTL и пределы |
+| Сбои | сбой хранилища при запуске, восстановление миграций, оба хранилища недоступны, circuit breaker, восстановление устаревшего AOF, известные блокировки, применяемые через сбой и перезапуск Valkey |
+| Параллелизм | гонки чтения/записи и блокировки/разблокировки |
+| Настройки | наследование глобальных настроек и переопределений, null, перезапуск |
+| Формирование ответа | формат ответа, отсутствие настоящих хостов, неизвестный user agent, условный `304` и восстановление после обновления |
+| Прокси | корректность пути, запроса и заголовков, редиректы, SSRF, hop-by-hop заголовки, скрытие секретов |
+| Аутентификация | начальная настройка, сброс, ротация, льготный период, ограничения предыдущего токена, параллельная ротация, синхронизация CLI, отсутствие воскрешения, неавторизованные маршруты, ошибки хранилища управления |
+| Поставка | резервный маршрут Nginx и fail-closed, офлайн-генерация OpenAPI и контракт, синтаксис Compose, интеграционный smoke-тест |
 
-## End-to-end suite
+## Сквозной набор
 
-`scripts/e2e.sh` starts real PostgreSQL 18.6 and Valkey 9.1.2, a mock Remnawave upstream (`tests/e2e/mock_upstream.py`, deterministic body, `ETag`, `If-None-Match` handling, request recording), the gateway image and nginx 1.30 with the `deploy/nginx` configs (only the listen port changed, self-signed certificates, `curl --resolve` for `Host` routing). It prints a PASS/FAIL table and exits non-zero on any failure. Build the image first: `docker build -t rsg:e2e .`.
+`scripts/e2e.sh` запускает настоящие PostgreSQL 18.6 и Valkey 9.1.2, мок-апстрим Remnawave (`tests/e2e/mock_upstream.py`, детерминированное тело, `ETag`, обработка `If-None-Match`, запись запросов), образ шлюза и nginx 1.30 с конфигурациями `deploy/nginx` (изменён только порт прослушивания, самоподписанные сертификаты, `curl --resolve` для маршрутизации по `Host`). Он печатает таблицу PASS/FAIL и завершается с ненулевым кодом при любой ошибке. Сначала соберите образ: `docker build -t rsg:e2e .`.
 
-It covers first-start migrations, both token bootstrap paths, passthrough, blocking in all three formats, unblock refresh without `304`, expiry, PostgreSQL and Valkey outages with fail-open and fail-closed, recovery without a restart, Nginx fallback and fail-closed behavior, the management API through Nginx, token rotation with grace, and `/healthz`, `/readyz`, `/metrics`. Expiry uses one controlled 6 s wait and the outage enforcement of known blocks one 3 s wait (past short L1 and L2 TTLs, after a Valkey restart without data); recovery is polled with a deadline.
+Он охватывает миграции при первом запуске, оба пути начальной настройки токена, пропуск, блокировку во всех трёх форматах, обновление после разблокировки без `304`, истечение срока, сбои PostgreSQL и Valkey с fail-open и fail-closed, восстановление без перезапуска, резервный маршрут Nginx и поведение fail-closed, API управления через Nginx, ротацию токена с льготным периодом, а также `/healthz`, `/readyz`, `/metrics`. Для истечения срока используется одно контролируемое ожидание 6 с, а для принудительного применения известных блокировок при сбое — одно ожидание 3 с (дольше коротких TTL L1 и L2, после перезапуска Valkey без данных); восстановление опрашивается с дедлайном.
 
-Docker bridge networking hangs on the reference dev machine (WSL2), so every container joins one anchor container's network namespace (`--network container:<anchor>`) and talks over `127.0.0.1`. For that reason `deploy/docker-compose.yml` itself is **not** exercised end to end; the same images and environment run through `docker run`. Compose is only syntax-checked by `scripts/validate-deploy.sh`.
+Bridge-сеть Docker зависает на эталонной машине разработки (WSL2), поэтому каждый контейнер присоединяется к сетевому пространству имён одного якорного контейнера (`--network container:<anchor>`) и общается по `127.0.0.1`. По этой причине сам `deploy/docker-compose.yml` **не** проверяется сквозным образом; те же образы и окружение запускаются через `docker run`. Compose проверяется только по синтаксису скриптом `scripts/validate-deploy.sh`.
 
-## Benchmarks
+## Бенчмарки { #benchmarks }
 
-`scripts/bench.sh` runs k6 (`bench/k6.js`, `grafana/k6` image) against an nginx mock upstream with a fixed 2 KiB body: direct baseline versus gateway for allowed warm, allowed cold, blocked and outage at 10, 50 and 200 VUs, reporting CPU and RSS (`docker stats`), p50/p95/p99, RPS and error rate, with hardware and versions recorded in `bench/results/<date>.md`. Published numbers and caveats: [Benchmarks](../operate/benchmarks.md). There is no throughput guarantee.
+`scripts/bench.sh` запускает k6 (`bench/k6.js`, образ `grafana/k6`) против мок-апстрима на nginx с фиксированным телом 2 КиБ: прямая базовая линия против шлюза для разрешённых warm, разрешённых cold, blocked и outage при 10, 50 и 200 VU, с отчётом о CPU и RSS (`docker stats`), p50/p95/p99, RPS и доле ошибок, с записью оборудования и версий в `bench/results/<date>.md`. Опубликованные числа и оговорки: [Бенчмарки](../operate/benchmarks.md). Гарантии пропускной способности нет.
 
-## Commands
+## Команды
 
 ```bash
 cargo fmt --check
