@@ -29,4 +29,4 @@ Install from the release bundle (Docker Compose, no Rust toolchain or clone need
 
 ## License
 
-License: pending owner decision (Apache-2.0 proposed).
+No license is granted: the source is published for reference, all rights reserved by the owner.

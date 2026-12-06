@@ -23,4 +23,4 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 
 ## Known blockers
 - Dev host: Docker published ports and container↔container bridge traffic hang. Workaround: shared network namespace (`docker run --network container:<pg>`).
-- Owner decisions pending: license (Apache-2.0 proposed), stable release, production deploy.
+- Owner decisions: no license (all rights reserved, 2026-12-06); management API semantics confirmed (409 on stale If-Match, re-block replaces override, token-protected /api/v1/health, rate limiting in Nginx). Pending: stable release, production deploy.

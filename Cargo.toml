@@ -3,7 +3,6 @@ name = "remnawave-subscription-gateway"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license = "Apache-2.0"
 description = "Self-hosted subscription gateway for Remnawave with per-device (shortId, HWID) blocks"
 publish = false
 

@@ -23,6 +23,10 @@ allow = [
     "BSL-1.0",
 ]
 
+# The gateway itself is unlicensed (all rights reserved) and not published (publish = false).
+[licenses.private]
+ignore = true
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
