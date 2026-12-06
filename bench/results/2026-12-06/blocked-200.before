@@ -1,0 +1,9 @@
+gateway_decisions_allow_total 5706992
+gateway_decisions_block_total 4402109
+gateway_decisions_unknown_total 0
+gateway_fail_open_total 0
+gateway_db_lookups_total 1607815
+gateway_db_errors_total 0
+gateway_lookup_deadline_exceeded_total 0
+gateway_l1_hits_total 8496751
+gateway_l2_hits_total 4535

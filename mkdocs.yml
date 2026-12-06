@@ -49,6 +49,7 @@ nav:
       - operate/health.md
       - operate/troubleshooting.md
       - operate/upgrades.md
+      - operate/benchmarks.md
   - Contribute:
       - contribute/architecture.md
       - contribute/testing.md
