@@ -64,6 +64,8 @@ pub struct GatewayConfig {
     pub auto_migrate: bool,
     pub openapi_ui_enabled: bool,
     pub metrics_enabled: bool,
+    /// Extra `Host` values the management listener accepts in production (besides loopback).
+    pub management_trusted_hosts: Vec<String>,
     pub malformed_hwid: MalformedHwidPolicy,
     pub blocked_marker_header: bool,
 }
@@ -254,6 +256,21 @@ impl GatewayConfig {
         let auto_migrate = r.bool("AUTO_MIGRATE", true);
         let openapi_ui_enabled = r.bool("OPENAPI_UI_ENABLED", false);
         let metrics_enabled = r.bool("METRICS_ENABLED", true);
+        let mut management_trusted_hosts = Vec::new();
+        if let Some(list) = r.raw("MANAGEMENT_TRUSTED_HOSTS") {
+            for host in list.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+                let plain = host.strip_prefix("*.").unwrap_or(host);
+                if plain
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                    && !plain.is_empty()
+                {
+                    management_trusted_hosts.push(host.to_ascii_lowercase());
+                } else {
+                    r.fail("MANAGEMENT_TRUSTED_HOSTS", format!("invalid host {host:?}"));
+                }
+            }
+        }
         let blocked_marker_header = r.bool("BLOCKED_MARKER_HEADER", true);
         let malformed_hwid = match r
             .raw("MALFORMED_HWID_POLICY")
@@ -300,6 +317,7 @@ impl GatewayConfig {
             auto_migrate,
             openapi_ui_enabled,
             metrics_enabled,
+            management_trusted_hosts,
             malformed_hwid,
             blocked_marker_header,
         })
@@ -386,6 +404,20 @@ mod tests {
             .into_iter()
             .collect();
         assert!(GatewayConfig::from_map(&map).is_ok());
+    }
+
+    #[test]
+    fn trusted_hosts_are_parsed() {
+        let c = parse(&[(
+            "MANAGEMENT_TRUSTED_HOSTS",
+            "gateway-api.example.com, *.example.org",
+        )])
+        .unwrap();
+        assert_eq!(
+            c.management_trusted_hosts,
+            ["gateway-api.example.com", "*.example.org"]
+        );
+        assert!(parse(&[("MANAGEMENT_TRUSTED_HOSTS", "bad host")]).is_err());
     }
 
     #[test]

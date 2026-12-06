@@ -81,3 +81,28 @@ async fn metrics_can_be_disabled() {
     let app = app_with(&[("METRICS_ENABLED", "false")]);
     app.get("/metrics").await.assert_status(404);
 }
+
+#[tokio::test]
+async fn production_host_check_accepts_loopback_and_trusted_hosts() {
+    use laravel::config::Env;
+    use laravel::testing::prelude::*;
+    let app = app::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "production"),
+            ("APP_URL", "http://localhost"),
+            ("MANAGEMENT_TRUSTED_HOSTS", "gateway-api.example.com"),
+        ]))
+        .create();
+    app.get("/healthz")
+        .header("host", "127.0.0.1:3021")
+        .await
+        .assert_ok();
+    app.get("/healthz")
+        .header("host", "gateway-api.example.com")
+        .await
+        .assert_ok();
+    app.get("/healthz")
+        .header("host", "evil.example.net")
+        .await
+        .assert_status(400);
+}

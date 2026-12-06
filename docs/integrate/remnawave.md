@@ -65,12 +65,12 @@ Migrations run automatically in the background (`AUTO_MIGRATE=true`). The gatewa
 
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
-curl -fsS http://127.0.0.1:3021/readyz      # storage ready
+curl -fsS http://127.0.0.1:3021/readyz      # proxy ready; JSON shows schemaReady, managementReady
 docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TOKEN is set
 docker compose exec gateway gateway token:status
 ```
 
-`/healthz`, `/readyz` and `/metrics` exist on the management port only and are never published through Nginx. `readyz` failing while `healthz` passes means storage is down: the gateway still serves according to its outage policy.
+`/healthz`, `/readyz` and `/metrics` exist on the management port only and are never published through Nginx. `/readyz` reflects proxy capability, not storage: check its `schemaReady` and `managementReady` fields for storage. While storage is down the gateway serves according to its outage policy and the management API answers `503`.
 
 ## 7. Test locally before touching Nginx
 

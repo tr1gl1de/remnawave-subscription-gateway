@@ -28,6 +28,7 @@ Configuration comes only from environment variables (a `.env` file works). An in
 | `CIRCUIT_BREAKER_COOLDOWN_MS` | `5000` | 1-600000 | Time an open circuit waits before probing. |
 | `MANAGEMENT_API_TOKEN` | unset | validated at startup (minimum length enforced) | Bootstrap only: initializes an absent token state, never resurrects a rotated or revoked one. See [authentication](../api/authentication.md). |
 | `AUTO_MIGRATE` | `true` | boolean | Apply migrations on startup, retrying in the background if storage is down. |
+| `MANAGEMENT_TRUSTED_HOSTS` | empty | comma-separated hosts, `*.` wildcard allowed | Host names the management listener accepts in production besides loopback and `APP_URL`'s host; set it to your API domain or Nginx requests get `400`. |
 | `OPENAPI_UI_ENABLED` | `false` | boolean | Serve interactive API docs. Keep off in production. |
 | `METRICS_ENABLED` | `true` | boolean | Expose low-cardinality Prometheus metrics. |
 | `MALFORMED_HWID_POLICY` | `passthrough` | `passthrough`, `enforce` | `passthrough` proxies unchanged (Remnawave ignores malformed HWIDs); `enforce` looks up the raw value. |

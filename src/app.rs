@@ -12,15 +12,32 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_config(|config, env| {
-            config.set(crate::services::gateway::LoadedConfig(
-                crate::config::GatewayConfig::from_lookup(&|name| env.get::<String>(name)),
-            ));
-            if let Some(p) = env.get::<u16>("MANAGEMENT_PORT") {
-                config.server.port = p;
+            let loaded = crate::config::GatewayConfig::from_lookup(&|name| env.get::<String>(name));
+            // The management listener uses the gateway's own defaults (3021, 127.0.0.1).
+            if let Ok(gw) = &loaded {
+                config.server.port = gw.management_port;
+                config.server.host = gw.bind_host.clone();
             }
-            if let Some(h) = env.get::<String>("BIND_HOST") {
-                config.server.host = h;
+            config.set(crate::services::gateway::LoadedConfig(loaded));
+        })
+        .with_middleware(|middleware, config| {
+            // Production rejects Host values other than APP_URL's. Loopback probes (/healthz,
+            // /readyz, /metrics) and the configured API domain must pass.
+            let mut hosts: Vec<String> = ["127.0.0.1", "localhost", "[::1]"]
+                .map(String::from)
+                .to_vec();
+            if let Some(Ok(gw)) = config
+                .get::<crate::services::gateway::LoadedConfig>()
+                .map(|l| &l.0)
+            {
+                hosts.extend(gw.management_trusted_hosts.iter().cloned());
             }
+            if let Ok(url) = laravel::http::client::reqwest::Url::parse(&config.app.url)
+                && let Some(app_host) = url.host_str()
+            {
+                hosts.push(app_host.to_owned());
+            }
+            middleware.trust_hosts(hosts);
         })
         .with_routing(|routing, _| {
             routing

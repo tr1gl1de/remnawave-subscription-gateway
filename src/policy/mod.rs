@@ -147,12 +147,16 @@ impl Epoch {
         self.authoritative.load(Ordering::Acquire)
     }
 
+    /// Epochs only move forward, so commits finishing out of order or a periodic refresh racing
+    /// a commit can never re-trust older cache entries. The one exception is the first
+    /// authoritative value from PostgreSQL, which replaces a provisional Valkey value.
     fn set(&self, value: u64, authoritative: bool) {
-        self.value.store(value, Ordering::Release);
-        self.known.store(true, Ordering::Release);
-        if authoritative {
-            self.authoritative.store(true, Ordering::Release);
+        if authoritative && !self.authoritative.swap(true, Ordering::AcqRel) {
+            self.value.store(value, Ordering::Release);
+        } else {
+            self.value.fetch_max(value, Ordering::AcqRel);
         }
+        self.known.store(true, Ordering::Release);
     }
 }
 
@@ -434,3 +438,21 @@ fn to_decision(block: Option<Arc<ActiveBlock>>) -> Decision {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::Epoch;
+
+    #[test]
+    fn epoch_never_moves_backwards_once_authoritative() {
+        let e = Epoch::default();
+        e.set(9, false); // provisional, from Valkey
+        e.set(4, true); // first authoritative value replaces it
+        assert_eq!(e.get(), Some(4));
+        e.set(6, true);
+        e.set(5, true); // a commit finishing out of order
+        assert_eq!(e.get(), Some(6));
+        e.set(2, false);
+        assert_eq!(e.get(), Some(6));
+    }
+}
