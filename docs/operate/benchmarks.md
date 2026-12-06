@@ -2,6 +2,8 @@
 
 Measured numbers from one run on a development machine. They compare scenarios with each other on that machine. They are **not** capacity figures, sizing advice or a throughput guarantee, and they say nothing about a production host, a real network or real clients.
 
+The run used the image built before the G15 changes (latency histograms, outage enforcement of known blocks); it was not repeated afterwards.
+
 Method, scripts and the full raw report: `scripts/bench.sh`, `bench/k6.js`, `bench/results/2026-12-06.md` (see [Testing](../contribute/testing.md#benchmarks)).
 
 ## Setup

@@ -85,6 +85,11 @@ impl Gateway {
             config.upstream_request_timeout,
             config.upstream_max_body_bytes,
         ));
+        // The rules already compiled once while the configuration was validated.
+        let resolver = Arc::new(
+            Resolver::with_rules(&config.client_format_rules)
+                .expect("CLIENT_FORMAT_RULES validated with the configuration"),
+        );
         Self {
             config: Arc::new(config),
             clock,
@@ -93,7 +98,7 @@ impl Gateway {
             valkey,
             policy,
             settings: Arc::new(SettingsStore::default()),
-            resolver: Arc::new(Resolver::default()),
+            resolver,
             upstream,
             readiness: Arc::new(Readiness::default()),
         }

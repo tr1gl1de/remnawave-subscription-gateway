@@ -365,6 +365,40 @@ async fn placeholder_format_follows_suffix_then_user_agent() {
 }
 
 #[tokio::test]
+async fn configured_client_format_rules_come_before_the_built_in_rules() {
+    let h = Harness::new(&[(
+        "CLIENT_FORMAT_RULES",
+        r#"[{"pattern":"^synthetic-client","format":"mihomo"}]"#,
+    )])
+    .await;
+    h.block(None);
+    let r = h
+        .get(&format!("/{SHORT}"))
+        .header("x-hwid", HWID)
+        .header(header::USER_AGENT, "Synthetic-Client/1.0")
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        r.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/yaml")
+    );
+    // The path suffix still wins over every rule.
+    let r = h
+        .get(&format!("/{SHORT}/json"))
+        .header("x-hwid", HWID)
+        .header(header::USER_AGENT, "Synthetic-Client/1.0")
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body(r).await).unwrap();
+    assert!(v.is_array());
+    assert_eq!(h.hits(), 0);
+}
+
+#[tokio::test]
 async fn head_returns_placeholder_headers_without_a_body() {
     let h = Harness::new(&[]).await;
     h.block(None);
@@ -444,6 +478,8 @@ async fn allowed_device_is_proxied_with_validators_removed() {
     assert!(!text.contains("if-modified-since"), "{text}");
     assert_eq!(h.gateway.metrics.decisions_allow.get(), 1);
     assert_eq!(h.gateway.metrics.upstream_responses.get(), 1);
+    assert_eq!(h.gateway.metrics.upstream_seconds.count(), 1);
+    assert_eq!(h.gateway.metrics.policy_lookup_seconds.count(), 1);
 }
 
 #[tokio::test]
@@ -571,6 +607,7 @@ async fn upstream_down_maps_to_bad_gateway() {
     assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(gw.metrics.upstream_errors.get(), 1);
+    assert_eq!(gw.metrics.upstream_seconds.count(), 1);
 }
 
 #[tokio::test]

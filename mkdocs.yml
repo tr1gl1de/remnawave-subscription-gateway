@@ -50,6 +50,7 @@ nav:
       - operate/troubleshooting.md
       - operate/upgrades.md
       - operate/benchmarks.md
+      - operate/release-checklist.md
   - Contribute:
       - contribute/architecture.md
       - contribute/testing.md

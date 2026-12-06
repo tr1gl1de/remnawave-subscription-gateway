@@ -4,6 +4,21 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+Planned as the first release, `0.1.0`. Not released or tagged yet; images exist only as development builds (`dev`, `sha-<short sha>`).
+
 ### Added
 
-- Initial scaffold: subscription proxy, block policy, management API, placeholder renderers, CI and documentation.
+- Subscription proxy for the Remnawave subscription page on its own listener (default `3020`): transparent forwarding of method, path, query, headers and body; hop-by-hop headers stripped; no redirect following; fixed upstream; body size limit; conditional request headers removed on evaluated refreshes so an unblock never meets a stale `304`.
+- Per-device blocks keyed by exact `(shortId, HWID)`, permanent or with `expiresAt`, answered locally with a valid HTTP 200 placeholder in Base64, raw, Xray JSON, Mihomo YAML or sing-box JSON. The format follows the path suffix, then User-Agent rules (built-ins mirror Remnawave's default response rules), then Base64.
+- `CLIENT_FORMAT_RULES`: configurable User-Agent format rules, validated strictly at startup.
+- Decision engine: bounded in-process L1, Valkey L2 and PostgreSQL, with a durable decision epoch against stale cache repopulation, per-store circuit breakers, a total lookup deadline and `FAIL_OPEN_ENABLED` (default `true`). Known blocks stay enforced during a storage outage, also past the cache TTLs and across a Valkey restart.
+- Management API on a separate listener (default `3021`) under `/api/v1`: block, unblock, check, list, bulk operations, per-device placeholder overrides, global placeholder settings with `If-Match` and preview, token metadata, rotation and revocation, authenticated health. Every change is audited and committed in one transaction.
+- Token lifecycle: optional `MANAGEMENT_API_TOKEN` bootstrap that never resurrects rotated tokens, `token:create`, `token:status`, `token:rotate`, `token:revoke-previous`, `token:reset` commands; SHA-256 digests, constant-time comparison, grace period for the previous token.
+- Startup that serves immediately and brings storage up in the background, with automatic migrations (`AUTO_MIGRATE=true`) and jittered backoff.
+- `/healthz`, `/readyz` and Prometheus `/metrics` on the management listener: decision, cache, breaker and fail-open counters, readiness gauges, and latency histograms for policy lookups and the upstream.
+- Offline OpenAPI export (`openapi:export`, `scripts/openapi-export.sh`: JSON, YAML, HTML, TypeScript types).
+- Docker image, Compose bundle with PostgreSQL 18.6 and Valkey 9.1.2, Nginx examples for fail-open and fail-closed, end-to-end suite (`scripts/e2e.sh`), k6 benchmark harness (`scripts/bench.sh`), CI, documentation site.
+
+### Not verified
+
+- No VPN client was tested on a real device, and the gateway was not run against a real Remnawave installation; see [Compatibility](docs/compatibility.md) and the [release checklist](docs/operate/release-checklist.md).

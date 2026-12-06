@@ -1,6 +1,6 @@
 # Compatibility
 
-> **No client has been tested on a real device yet.** Every device row below is `NOT TESTED` until someone records the full device run (see [Device test checklist](#device-test-checklist)).
+> **No client has been tested on a real device yet.** Every device row below is `NOT TESTED` until someone records the full device run (see [Device test checklist](#device-test-checklist)). The gateway has also **not been run against a real Remnawave installation**: the Remnawave behaviour below was read from its source, and automated tests use a mock subscription page.
 
 ## Status legend
 
@@ -69,7 +69,7 @@ The gateway selects the response format from the path suffix. With no suffix, it
 
 The no-suffix rules mirror the Remnawave default response rules (SRR v1).
 
-> **Custom SRR rules.** If your panel uses custom SRR rules, configure equivalent gateway rules (planned env `CLIENT_FORMAT_RULES`). Otherwise a blocked device may receive a format its app cannot parse. This never leaks real nodes, but the client may keep its old nodes.
+> **Custom SRR rules.** If your panel uses custom SRR rules, configure equivalent gateway rules with [`CLIENT_FORMAT_RULES`](configure/environment.md#client-format-rules); they are checked before the built-in rules above, and a path suffix still wins. Otherwise a blocked device may receive a format its app cannot parse. This never leaks real nodes, but the client may keep its old nodes.
 
 ## Placeholder validation (VERIFIED)
 

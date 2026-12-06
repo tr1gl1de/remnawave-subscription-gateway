@@ -74,6 +74,16 @@ async fn metrics_render_counters_and_readiness_gauges() {
     assert!(text.contains("gateway_schema_ready 1"), "{text}");
     assert!(text.contains("gateway_l1_entries 0"), "{text}");
     assert!(text.contains("gateway_db_circuit_state 0"), "{text}");
+    for histogram in ["policy_lookup_seconds", "upstream_seconds"] {
+        assert!(
+            text.contains(&format!("# TYPE gateway_{histogram} histogram")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("gateway_{histogram}_bucket{{le=\"+Inf\"}} 0")),
+            "{text}"
+        );
+    }
 }
 
 #[tokio::test]

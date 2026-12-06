@@ -15,6 +15,8 @@ use std::time::Duration;
 // `url::Url`, as the framework's HTTP transport re-exports it.
 use laravel::http::client::reqwest::Url;
 
+use crate::render::resolver::{Resolver, RuleSpec};
+
 /// A problem with one environment variable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid environment variable {name}: {reason}")]
@@ -68,7 +70,12 @@ pub struct GatewayConfig {
     pub management_trusted_hosts: Vec<String>,
     pub malformed_hwid: MalformedHwidPolicy,
     pub blocked_marker_header: bool,
+    /// User-Agent rules evaluated before the built-in Remnawave defaults (`CLIENT_FORMAT_RULES`).
+    pub client_format_rules: Vec<RuleSpec>,
 }
+
+/// The most rules `CLIENT_FORMAT_RULES` may hold.
+pub const MAX_CLIENT_FORMAT_RULES: usize = 64;
 
 type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -288,6 +295,17 @@ impl GatewayConfig {
             }
         };
 
+        let client_format_rules = match r.raw("CLIENT_FORMAT_RULES") {
+            None => Vec::new(),
+            Some(v) => match parse_client_format_rules(&v) {
+                Ok(rules) => rules,
+                Err(reason) => {
+                    r.fail("CLIENT_FORMAT_RULES", reason);
+                    Vec::new()
+                }
+            },
+        };
+
         if !r.errors.is_empty() {
             return Err(ConfigErrors(r.errors));
         }
@@ -320,6 +338,7 @@ impl GatewayConfig {
             management_trusted_hosts,
             malformed_hwid,
             blocked_marker_header,
+            client_format_rules,
         })
     }
 
@@ -329,6 +348,24 @@ impl GatewayConfig {
         map.insert("REMNAWAVE_SUBSCRIPTION_URL", upstream);
         Self::from_map(&map).expect("test config")
     }
+}
+
+/// A JSON array of `{"pattern", "format"}` objects; every pattern must compile.
+fn parse_client_format_rules(raw: &str) -> Result<Vec<RuleSpec>, String> {
+    let rules: Vec<RuleSpec> = serde_json::from_str(raw).map_err(|e| {
+        format!(
+            "expected a JSON array of {{\"pattern\", \"format\"}} objects \
+             (format: base64, raw, xray-json, mihomo, singbox): {e}"
+        )
+    })?;
+    if rules.len() > MAX_CLIENT_FORMAT_RULES {
+        return Err(format!("at most {MAX_CLIENT_FORMAT_RULES} rules"));
+    }
+    if rules.iter().any(|r| r.pattern.trim().is_empty()) {
+        return Err("a rule has an empty pattern".into());
+    }
+    Resolver::with_rules(&rules)?;
+    Ok(rules)
 }
 
 #[cfg(test)]
@@ -418,6 +455,33 @@ mod tests {
             ["gateway-api.example.com", "*.example.org"]
         );
         assert!(parse(&[("MANAGEMENT_TRUSTED_HOSTS", "bad host")]).is_err());
+    }
+
+    #[test]
+    fn client_format_rules_are_parsed_strictly() {
+        use crate::render::{Format, Resolver};
+        assert!(parse(&[]).unwrap().client_format_rules.is_empty());
+        let c = parse(&[(
+            "CLIENT_FORMAT_RULES",
+            r#"[{"pattern":"^happ","format":"xray-json"},{"pattern":"^v2raytun","format":"raw"}]"#,
+        )])
+        .unwrap();
+        assert_eq!(c.client_format_rules.len(), 2);
+        let r = Resolver::with_rules(&c.client_format_rules).unwrap();
+        assert_eq!(r.resolve(None, "Happ/3.1.0"), Format::XrayJson);
+        assert_eq!(r.resolve(None, "v2RayTun/1.0"), Format::Raw);
+        assert_eq!(r.resolve(None, "mihomo/1.19"), Format::Mihomo);
+        for bad in [
+            "not json",
+            r#"{"pattern":"^a","format":"raw"}"#,
+            r#"[{"pattern":"(","format":"raw"}]"#,
+            r#"[{"pattern":"^a","format":"yaml"}]"#,
+            r#"[{"pattern":"^a","format":"raw","extra":1}]"#,
+            r#"[{"pattern":"","format":"raw"}]"#,
+        ] {
+            let err = parse(&[("CLIENT_FORMAT_RULES", bad)]).unwrap_err();
+            assert_eq!(err.0[0].name, "CLIENT_FORMAT_RULES", "{bad}");
+        }
     }
 
     #[test]

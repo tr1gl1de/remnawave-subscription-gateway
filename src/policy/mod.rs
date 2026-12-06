@@ -9,7 +9,8 @@
 //!   AOF restore can only surface entries of an epoch the gateway no longer trusts.
 //! - When the epoch is unknown (PostgreSQL and Valkey both unreachable since startup) L2 is skipped.
 //! - Outages are never cached: an unknown decision is returned as such and the caller applies
-//!   `FAIL_OPEN_ENABLED`.
+//!   `FAIL_OPEN_ENABLED`, except that a block already confirmed under the current epoch stays
+//!   enforced from L1 past its TTL (allows never are); see [`PolicyEngine::decide`].
 
 pub mod breaker;
 
@@ -75,6 +76,9 @@ pub enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionSource {
     L1,
+    /// A block confirmed earlier under the current epoch, served because storage could not
+    /// answer now (see [`PolicyEngine::decide`]).
+    StaleL1,
     L2,
     Database,
 }
@@ -125,6 +129,38 @@ struct L1Entry {
     epoch: Option<u64>,
     fresh_until: Duration,
     block: Option<Arc<ActiveBlock>>,
+}
+
+/// Real-time eviction of L1 entries: allows after their TTL, blocks only by size.
+struct L1Eviction {
+    allow_ttl: Duration,
+}
+
+impl L1Eviction {
+    fn ttl(&self, entry: &L1Entry) -> Option<Duration> {
+        entry.block.is_none().then_some(self.allow_ttl)
+    }
+}
+
+impl moka::Expiry<[u8; 32], L1Entry> for L1Eviction {
+    fn expire_after_create(
+        &self,
+        _: &[u8; 32],
+        entry: &L1Entry,
+        _: std::time::Instant,
+    ) -> Option<Duration> {
+        self.ttl(entry)
+    }
+
+    fn expire_after_update(
+        &self,
+        _: &[u8; 32],
+        entry: &L1Entry,
+        _: std::time::Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        self.ttl(entry)
+    }
 }
 
 /// The decision epoch known to this process.
@@ -180,10 +216,14 @@ impl PolicyEngine {
         cache: Option<Arc<dyn DecisionCache>>,
         metrics: Arc<Metrics>,
     ) -> Self {
+        // Freshness is decided with the injected clock. Eviction: allows leave after their TTL,
+        // blocks stay until evicted by size, so a confirmed block can still be enforced while
+        // storage is down (see `decide`).
         let l1 = moka::future::Cache::builder()
             .max_capacity(settings.l1_max_entries)
-            // Upper bound only; freshness is decided with the injected clock.
-            .time_to_live(settings.l1_ttl.max(Duration::from_millis(1)))
+            .expire_after(L1Eviction {
+                allow_ttl: settings.l1_ttl.max(Duration::from_millis(1)),
+            })
             .build();
         Self {
             db_breaker: CircuitBreaker::new(settings.breaker_failures, settings.breaker_cooldown),
@@ -274,15 +314,49 @@ impl PolicyEngine {
     }
 
     /// Decide for `key` within the total lookup deadline.
+    ///
+    /// When no source can answer (storage error, open circuit, deadline), a block this process
+    /// confirmed earlier under the *current* epoch is still enforced from L1, past its TTL and
+    /// for as long as the entry stays in the bounded L1. This is safe because every committed
+    /// mutation bumps the epoch, and while PostgreSQL is down no block can be removed. Allows are
+    /// never served stale: an unknown decision still follows `FAIL_OPEN_ENABLED`.
     pub async fn decide(&self, key: &DeviceKey) -> Outcome {
+        let started = std::time::Instant::now();
+        let outcome = self.decide_within_deadline(key).await;
+        self.metrics
+            .policy_lookup_seconds
+            .observe(started.elapsed());
+        outcome
+    }
+
+    async fn decide_within_deadline(&self, key: &DeviceKey) -> Outcome {
         let deadline = self.settings.lookup_deadline;
-        match tokio::time::timeout(deadline, self.decide_inner(key)).await {
+        let outcome = match tokio::time::timeout(deadline, self.decide_inner(key)).await {
             Ok(outcome) => outcome,
             Err(_) => {
                 self.metrics.lookup_deadline_exceeded.inc();
                 Outcome::Unknown(UnknownReason::DeadlineExceeded)
             }
+        };
+        match outcome {
+            Outcome::Unknown(reason) => match self.stale_block(key).await {
+                Some(block) => {
+                    self.metrics.l1_stale_blocks.inc();
+                    Outcome::Decided(Decision::Block(block), DecisionSource::StaleL1)
+                }
+                None => Outcome::Unknown(reason),
+            },
+            decided => decided,
         }
+    }
+
+    /// A block held in L1 under the current epoch that has not reached its `expires_at`.
+    async fn stale_block(&self, key: &DeviceKey) -> Option<Arc<ActiveBlock>> {
+        let epoch = self.epoch.get()?;
+        let entry = self.l1.get(&key.digest()).await?;
+        let block = entry.block?;
+        let now = self.clock.now();
+        (entry.epoch == Some(epoch) && block.expires_at.is_none_or(|e| e > now)).then_some(block)
     }
 
     async fn decide_inner(&self, key: &DeviceKey) -> Outcome {

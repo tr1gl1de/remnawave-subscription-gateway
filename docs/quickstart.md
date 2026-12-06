@@ -2,6 +2,9 @@
 
 Installs from the release bundle: no Rust toolchain and no source checkout needed. Only Docker with Compose is required.
 
+!!! warning
+    No stable release has been published yet. Until the first `v*.*.*` release exists there is no bundle to download; the files are `deploy/docker-compose.yml`, `deploy/.env.example` and `deploy/nginx/` in the repository, and the images are development builds (`:dev`, `:sha-<short sha>`).
+
 ## 1. Download the bundle
 
 From the latest release, download `remnawave-subscription-gateway-<tag>.tar.gz` and `SHA256SUMS`, then verify and unpack:
@@ -21,7 +24,7 @@ cp .env.example .env
 openssl rand -hex 32     # use as MANAGEMENT_API_TOKEN, or leave it empty and create a token with the CLI
 ```
 
-Edit `.env`: set the database and Valkey passwords (there are no default passwords) and `REMNAWAVE_SUBSCRIPTION_URL` if your subscription page is not at the default. Every variable is described in [Environment](configure/environment.md).
+Edit `.env`: set `GATEWAY_IMAGE` to a pinned tag, `POSTGRES_PASSWORD` (there is no default password; Valkey runs without one on the private network), `REMNAWAVE_NETWORK` and `REMNAWAVE_SUBSCRIPTION_URL` if they differ from the defaults, and `MANAGEMENT_TRUSTED_HOSTS` to your API domain. Every variable is described in [Environment](configure/environment.md).
 
 ## 3. Start
 

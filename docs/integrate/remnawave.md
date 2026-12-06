@@ -34,12 +34,13 @@ cp -a /path/to/remnawave/nginx.conf /path/to/remnawave/nginx.conf.pre-gateway
 
 ## 3. Download the release assets
 
-Download `docker-compose.yml`, `.env.example`, `nginx/fail-open.conf`, `nginx/fail-closed.conf` and the checksums from the GitHub release. No Rust toolchain or clone is needed.
+Download `remnawave-subscription-gateway-<tag>.tar.gz` and `SHA256SUMS` from the GitHub release. The bundle holds `docker-compose.yml`, `.env.example`, `nginx/` (including `fail-open.conf` and `fail-closed.conf`) and `openapi/`. No Rust toolchain or clone is needed. Until the first stable release exists, take the same files from `deploy/` in the repository.
 
 ```bash
 mkdir -p /opt/subscription-gateway && cd /opt/subscription-gateway
-# download the assets of your chosen version here, then:
+# download the two assets of your chosen version here, then:
 sha256sum -c SHA256SUMS
+tar -xzf remnawave-subscription-gateway-<tag>.tar.gz --strip-components=1
 cp .env.example .env && chmod 600 .env
 ```
 
@@ -50,7 +51,7 @@ openssl rand -hex 32   # POSTGRES_PASSWORD
 openssl rand -hex 32   # optional MANAGEMENT_API_TOKEN (bootstrap only)
 ```
 
-Set at least `GATEWAY_IMAGE` (pin a version), `POSTGRES_PASSWORD`, `REMNAWAVE_NETWORK`, `REMNAWAVE_SUBSCRIPTION_URL`. `DATABASE_URL` is derived from `POSTGRES_PASSWORD` by the compose file, so the password is stored once. Choose `FAIL_OPEN_ENABLED` (see [step 8](#8-choose-and-apply-the-nginx-config)). Without a bootstrap token, create one after start (step 6).
+Set at least `GATEWAY_IMAGE` (pin a version), `POSTGRES_PASSWORD`, `REMNAWAVE_NETWORK`, `REMNAWAVE_SUBSCRIPTION_URL` and `MANAGEMENT_TRUSTED_HOSTS` (your API domain). `DATABASE_URL` is derived from `POSTGRES_PASSWORD` by the compose file, so the password is stored once. Choose `FAIL_OPEN_ENABLED` (see [step 8](#8-choose-and-apply-the-nginx-config)). Without a bootstrap token, create one after start (step 6).
 
 ## 5. Start the stack
 
@@ -105,13 +106,13 @@ API=https://gateway-api.example.com/api/v1
 curl -sS -H "Authorization: Bearer $TOKEN" $API/...   # see the API reference for block/unblock calls
 ```
 
-Block a test device, request its subscription (blocked response, with the marker header unless disabled), unblock it, request again. Caches refresh within `L1_CACHE_TTL_SECONDS` (5 s) plus the L2 TTL window (60 s) at worst.
+Block a test device, request its subscription (blocked response, with the marker header unless disabled), unblock it, request again. A change made through the API applies to the next request: the commit invalidates the caches of this single instance. If the Valkey update failed, the 30 s epoch refresh bounds the delay ([Architecture](../contribute/architecture.md#consistency)).
 
 ## 10. Simulate outages
 
 | Test | Command | Expect |
 |---|---|---|
-| Storage down | `docker compose stop postgres valkey` | Fail-open: subscriptions still served. Fail-closed: 503 |
+| Storage down | `docker compose stop postgres valkey` | Fail-open: subscriptions still served. Fail-closed: 503. Both: blocks the gateway already knew stay enforced ([Outage policy](../configure/outage-policy.md)) |
 | Gateway down | `docker compose stop gateway` | Nginx fail-open: served via backup. Nginx fail-closed: 502 |
 | Recover | `docker compose start postgres valkey gateway` | Normal after the breaker cooldown (5 s) |
 

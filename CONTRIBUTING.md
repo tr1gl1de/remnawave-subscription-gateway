@@ -11,6 +11,8 @@ docker run -d --name gw-valkey -p 6379:6379 valkey/valkey:9.1.2-alpine
 
 export GATEWAY_TEST_DATABASE_URL=postgres://gateway_test:gateway_test@127.0.0.1:5432/gateway_test
 export GATEWAY_TEST_REDIS_URL=redis://127.0.0.1:6379
+# the storage tests expect a migrated database
+DATABASE_URL=$GATEWAY_TEST_DATABASE_URL cargo run --locked --bin gateway -- migrate --force --no-interaction
 
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings

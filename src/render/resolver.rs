@@ -58,7 +58,8 @@ impl ClientFamily {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleSpec {
     /// Case-insensitive regular expression tested against `User-Agent`.
     pub pattern: String,
