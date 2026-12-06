@@ -38,6 +38,8 @@ fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // /docs/api (OPENAPI_UI_ENABLED=true only) documents the route table; handlers cannot read it.
+    laravel_openapi::remember_routes(&app);
     let config = match app.config().get::<LoadedConfig>().cloned() {
         Some(LoadedConfig(Ok(config))) => config,
         Some(LoadedConfig(Err(errors))) => {

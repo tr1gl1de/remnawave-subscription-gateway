@@ -1,0 +1,18 @@
+# Redocly lint configuration for the exported management API document.
+extends:
+  - recommended
+
+rules:
+  # The document names the placeholder host https://gateway-api.example.com on purpose: the real
+  # host is deployment-specific and never committed.
+  no-server-example.com: off
+  # The document is generated from code; the repository license (Apache-2.0) is in LICENSE.
+  info-license: off
+  info-license-strict: off
+  # Operations are grouped by one tag each and described in code.
+  operation-4xx-response: error
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-summary: error
+  security-defined: error
+  tag-description: warn

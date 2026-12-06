@@ -111,7 +111,16 @@ Messages name fields but never echo submitted values, tokens, reasons or storage
 | `503` | `management_unavailable` | `DATABASE_URL` is unset, or PostgreSQL / the schema / the settings are not ready yet (startup still retrying). |
 | `503` | `storage_unavailable` | A PostgreSQL error on an authoritative read or write, including the per-request token check. The result of a write is then unknown; never a false success. |
 
-Checks run in this order: bearer header present (`401`), management ready (`503`), token checked against PostgreSQL (`503` on storage errors, else `401` if not valid). Errors raised by the framework before a handler runs (`405` wrong method, `413` body over 2 MB, `503` after the 30 s request timeout) use the framework's `{"message": ...}` body instead. Rate limiting (`429`) is left to Nginx.
+Checks run in this order: bearer header present (`401`), management ready (`503`), token checked against PostgreSQL (`503` on storage errors, else `401` if not valid). Errors the framework raises around a handler use the same envelope under `/api/v1`, so no response has another shape:
+
+| Status | Code | When |
+|---|---|---|
+| `404` | `route_not_found` | Unknown route. |
+| `405` | `method_not_allowed` | Wrong method for a route; the `Allow` header is kept. |
+| `413` | `payload_too_large` | Body over 2 MB (answered before authentication). |
+| `503` | `request_timeout` | The request exceeded the 30 s time limit. |
+
+Rate limiting (`429`) is left to Nginx.
 
 ## Consistency and retries
 
@@ -121,4 +130,15 @@ Repeating an identical block or unblock is safe. Conflicting operations on one d
 
 ## OpenAPI reference
 
-The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. Each release attaches `openapi.json`, `openapi.yaml`, a standalone HTML reference and TypeScript definitions in the release bundle; CI publishes the same files per commit. Interactive docs on a running gateway are disabled unless `OPENAPI_UI_ENABLED=true`. `DELETE /devices/blocked-response` has a JSON request body; `laravel-openapi` 0.2.0 documents request bodies on any method, including `DELETE`.
+The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. It is produced from the route table and the operation declarations in `src/openapi.rs` and contains exactly the routes under `/api/v1`: no `/healthz`, `/readyz` or `/metrics`. Every operation requires the bearer scheme `bearerAuth` and documents the `401` and `503` error envelope; the description of the document covers pagination (`cursor`, `limit` up to 100), retry semantics, `If-Match`/`409` for settings and the `no-store` rotation responses. `DELETE /devices/blocked-response` has a JSON request body, which `laravel-openapi` 0.2.0 documents on any method.
+
+Export it without PostgreSQL, Valkey, the upstream or secrets:
+
+```bash
+gateway openapi:export --path openapi.json     # or --stdout
+./scripts/openapi-export.sh                    # everything below, into dist/openapi/ (git-ignored)
+```
+
+The script runs the export with an empty environment, converts it to `openapi.yaml`, lints it with Redocly, builds the standalone `index.html`, generates `openapi.d.ts` with `openapi-typescript` and writes `build-info.json` (commit, application version, API version). It needs Node 20 or newer and the npm registry; the tool versions are pinned in the script. CI runs it in the `openapi` job, uploads `dist/openapi` as an artifact and, on pull requests, fails on breaking changes against the target branch's exported document (oasdiff). Each release attaches the same files in the release bundle.
+
+Interactive docs on a running gateway (`/docs/api`, `/docs/api.json`) are off unless `OPENAPI_UI_ENABLED=true`, and are never served when `APP_ENV=production`. They are registered on the management listener outside `/api/v1`, need no token and are meant for local development behind the loopback-published port; see [Environment](../configure/environment.md).
