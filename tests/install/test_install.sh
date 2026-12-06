@@ -135,11 +135,11 @@ printf 'CUSTOM_SUB_PREFIX=sub\nOTHER=1\n' >"$T/remnawave/.env"
 
 run() { # args...: run installer with stubs on PATH
   PATH="$STUBS:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$LIVE/*/fullchain.pem" \
-    bash "$INSTALL" --remnawave-dir "$T/remnawave" "$@"
+    bash "$INSTALL" --lang en --remnawave-dir "$T/remnawave" "$@"
 }
 run_certbot() {
   PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$LIVE/*/fullchain.pem" \
-    bash "$INSTALL" --remnawave-dir "$T/remnawave" "$@"
+    bash "$INSTALL" --lang en --remnawave-dir "$T/remnawave" "$@"
 }
 val() { grep -m1 "^$2=" "$1/.env" | cut -d= -f2-; }
 DOMAIN=gateway-api.example.com
@@ -224,7 +224,7 @@ check "--fail-closed sets false" test "$(val "$D11" FAIL_OPEN_ENABLED)" = false
 # ---- 9. certificate issuance
 issue_run() { # extra env via caller; args...
   PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$T/none/*.pem" CERTBOT_EMPTY=1 \
-    bash "$INSTALL" --channel dev --api-domain new.example.org --yes "$@" </dev/null
+    bash "$INSTALL" --lang en --channel dev --api-domain new.example.org --yes "$@" </dev/null
 }
 : >"$STUB_LOG"
 issue_run --dir "$T/i1" --issue-cert --email admin@example.org >"$T/o_i1" 2>&1 || { cat "$T/o_i1"; fail "issue run"; }
@@ -266,13 +266,77 @@ run_certbot --channel dev --dir "$T/i9" --api-domain "$DOMAIN" --yes --dry-run >
 check "dry-run never issues" bash -c "! grep -q certonly '$STUB_LOG'"
 
 # Interactive offer through a pty, when `script` is available.
+# Input: language choice (1 = Русский, 2 = English), then the answer to the issuance offer.
+pty() { # input env-assignments... -- install args...
+  local input="$1"; shift
+  local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  printf '%b' "$input" | env "${envs[@]}" PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$T/none/*.pem" CERTBOT_EMPTY=1 \
+    script -qec "bash '$INSTALL' --channel dev --api-domain new.example.org --email admin@example.org $*" /dev/null 2>&1 || true
+}
 if command -v script >/dev/null 2>&1; then
   : >"$STUB_LOG"
-  printf 'y\n' | PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$T/none/*.pem" CERTBOT_EMPTY=1 \
-    script -qec "bash '$INSTALL' --channel dev --dir '$T/i10' --api-domain new.example.org --email admin@example.org" /dev/null >"$T/o_i10" 2>&1 || true
-  check "interactive offer accepted with Y" grep -q "certbot --standalone certonly -d new.example.org" "$STUB_LOG"
-  check "interactive prompt text" grep -q "Выпустить сертификат" "$T/o_i10"
+  pty '1\ny\n' TERM=xterm LANG=C -- --dir "$T/i10" >"$T/o_i10"
+  check "interactive offer accepted with y (ru)" grep -q "certbot --standalone certonly -d new.example.org" "$STUB_LOG"
+  check "interactive prompt text in Russian" grep -q "Выпустить сертификат" "$T/o_i10"
+  check "pty: language choice shown" grep -q "1) Русский" "$T/o_i10"
+  check "pty: colors present on a terminal" grep -q $'\033\\[' "$T/o_i10"
+  check "pty: Russian summary" grep -q "Что дальше" "$T/o_i10"
+  check "pty: Russian step header" grep -q "1/5 Проверка окружения" "$T/o_i10"
+
+  : >"$STUB_LOG"
+  pty '2\nд\n' TERM=xterm LANG=ru_RU.UTF-8 -- --dir "$T/i11" >"$T/o_i11"
+  check "interactive offer accepted with д (en)" grep -q "certbot --standalone certonly -d new.example.org" "$STUB_LOG"
+  check "pty: English prompt after choosing 2" grep -q "Issue a Let's Encrypt certificate" "$T/o_i11"
+
+  : >"$STUB_LOG"
+  pty '\nда\n' TERM=xterm LANG=ru_RU.UTF-8 -- --dir "$T/i12" >"$T/o_i12"
+  check "Enter accepts locale default (ru), да accepted" grep -q "Выпустить сертификат" "$T/o_i12"
+  check "да starts issuance" grep -q "certbot --standalone certonly" "$STUB_LOG"
+
+  pty '2\nn\n' TERM=xterm LANG=C NO_COLOR=1 -- --dir "$T/i13" >"$T/o_i13"
+  check "pty: NO_COLOR disables colors" bash -c "! grep -q $'\033' '$T/o_i13'"
+  check "pty: NO_COLOR still prints output" grep -q "Next steps" "$T/o_i13"
+  pty '2\nn\n' TERM=xterm LANG=C -- --no-color --dir "$T/i14" >"$T/o_i14"
+  check "pty: --no-color disables colors" bash -c "! grep -q $'\033' '$T/o_i14'"
+  pty '2\nn\n' TERM=dumb LANG=C -- --dir "$T/i15" >"$T/o_i15"
+  check "pty: TERM=dumb disables colors" bash -c "! grep -q $'\033' '$T/o_i15'"
+  pty '2\nn\n' TERM=xterm LANG=C -- --lang ru --dir "$T/i16" >"$T/o_i16"
+  check "pty: --lang skips the language choice" bash -c "! grep -q 'Language' '$T/o_i16'"
 fi
+
+# ---- 10. language and colors (non-interactive)
+D20="$T/inst20"
+run --channel dev --dir "$D20" --api-domain "$DOMAIN" --yes --lang ru >"$T/o_ru" 2>&1 </dev/null || { cat "$T/o_ru"; fail "ru install"; }
+check "--lang ru: Russian summary" grep -q "Установлено в $D20 (не запущено)" "$T/o_ru"
+check "--lang ru: Russian next steps" grep -q "Что дальше:" "$T/o_ru"
+check "--lang ru: Russian sections" grep -q "5/5 Готово" "$T/o_ru"
+check "--lang ru: no English summary" bash -c "! grep -q 'Next steps' '$T/o_ru'"
+D21="$T/inst21"
+run --channel dev --dir "$D21" --api-domain "$DOMAIN" --yes --lang en >"$T/o_en" 2>&1 </dev/null || fail "en install"
+check "--lang en: English summary" grep -q "Installed into $D21 (not started)." "$T/o_en"
+check "--lang en: English sections" grep -q "5/5 Done" "$T/o_en"
+check "--lang en: no Russian text" bash -c "! grep -qP '[А-Яа-я]' '$T/o_en'"
+check "--lang=ru form accepted" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang=ru --channel dev --dir '$T/inst22' --api-domain $DOMAIN --yes </dev/null 2>&1 | grep -q 'Что дальше'"
+check "locale default: LANG=ru_RU.UTF-8 non-TTY gives Russian" bash -c "LC_ALL= LANG=ru_RU.UTF-8 PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$T/inst23' --api-domain $DOMAIN --yes </dev/null 2>&1 | grep -q 'Что дальше'"
+check "locale default: LANG=C non-TTY gives English" bash -c "LC_ALL= LANG=C PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$T/inst24' --api-domain $DOMAIN --yes </dev/null 2>&1 | grep -q 'Next steps'"
+check "LC_ALL wins over LANG" bash -c "LC_ALL=ru_RU.UTF-8 LANG=en_US.UTF-8 PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$T/inst25' --api-domain $DOMAIN --yes </dev/null 2>&1 | grep -q 'Что дальше'"
+check "invalid --lang rejected" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --lang de --channel dev --dir '$T/inst26' --api-domain $DOMAIN --yes </dev/null"
+check "invalid --lang creates nothing" test ! -e "$T/inst26"
+check "--lang without value rejected" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --lang </dev/null"
+check "--help in Russian" bash -c "bash '$INSTALL' --lang ru --help | grep -q 'Использование:'"
+check "--help in English" bash -c "bash '$INSTALL' --lang en --help | grep -q 'Usage:'"
+check "--help documents --lang and --no-color" bash -c "bash '$INSTALL' --lang en --help | grep -q -- '--no-color'"
+check "error message in Russian" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang ru --yes </dev/null 2>&1 | grep -q 'ОШИБКА: нужен домен'"
+check "error message in English" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --yes </dev/null 2>&1 | grep -q 'ERROR: management API domain is required'"
+check "warning in Russian (dev channel)" bash -c "grep -q 'ВНИМАНИЕ: КАНАЛ DEV' '$T/o_ru'"
+for f in out1 out2 out5 out7 o_ru o_en o_i1 o_i2 o_i4; do
+  check "no ANSI escapes in non-TTY output: $f" bash -c "! grep -q $'\033' '$T/$f'"
+done
+D27="$T/inst27"
+run --channel dev --dir "$D27" --api-domain "$DOMAIN" --yes --dry-run --lang ru >"$T/o_dry_ru" 2>&1 </dev/null || fail "ru dry run"
+check "dry run in Russian" grep -q "ПРОБНЫЙ ЗАПУСК" "$T/o_dry_ru"
+check "no stray msg keys in output" bash -c "! grep -hE '^(step_|ok_|err_|warn_|dry_|ns_|k_)[a-z_0-9]*\$' '$T/o_ru' '$T/o_en' '$T/o_dry_ru'"
 
 echo
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
