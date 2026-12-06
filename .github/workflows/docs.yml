@@ -1,9 +1,20 @@
 name: Docs
 
-# Stable documentation is published only from an owner-approved release (or manually).
+# The site follows the `dev` branch (owner decision 2026-12-06): documentation plus the generated
+# OpenAPI reference under /openapi/. Every page carries a "dev, not a release" banner.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [dev]
+    paths:
+      - docs/**
+      - docs-overrides/**
+      - mkdocs.yml
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/openapi-export.sh
+      - scripts/openapi/**
+      - .github/workflows/docs.yml
   workflow_dispatch:
 
 permissions:
@@ -27,6 +38,15 @@ jobs:
           cache-dependency-path: docs/requirements.txt
       - run: pip install -r docs/requirements.txt
       - run: mkdocs build --strict
+      # The OpenAPI reference (Redoc HTML, JSON, YAML, TypeScript types), built offline exactly as
+      # in the CI `openapi` job, served language-neutral at /openapi/.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - run: ./scripts/openapi-export.sh
+      - run: cp -r dist/openapi site/openapi
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:

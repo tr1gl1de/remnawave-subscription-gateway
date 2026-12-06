@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+
+{% block announce %}
+{% if i18n_page_locale == "en" %}
+Documentation of the <code>dev</code> branch, not a release. No stable release exists yet.
+{% else %}
+Документация ветки <code>dev</code>, а не релиза. Стабильного релиза пока нет.
+{% endif %}
+{% endblock %}

@@ -130,6 +130,8 @@ Repeating an identical block or unblock is safe. Conflicting operations on one d
 
 ## OpenAPI reference
 
+Published reference for the `dev` branch: [HTML (Redoc)](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/), [openapi.json](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.json), [openapi.yaml](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.yaml), [openapi.d.ts](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.d.ts). It is rebuilt on every change to `dev` and may be ahead of the latest release; a given version's spec ships in its release bundle.
+
 The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. It is produced from the route table and the operation declarations in `src/openapi.rs` and contains exactly the routes under `/api/v1`: no `/healthz`, `/readyz` or `/metrics`. Every operation requires the bearer scheme `bearerAuth` and documents the `401` and `503` error envelope; the description of the document covers pagination (`cursor`, `limit` up to 100), retry semantics, `If-Match`/`409` for settings and the `no-store` rotation responses. `DELETE /devices/blocked-response` has a JSON request body, which `laravel-openapi` 0.2.0 documents on any method.
 
 Export it without PostgreSQL, Valkey, the upstream or secrets:

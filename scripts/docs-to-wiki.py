@@ -86,7 +86,7 @@ def strip_markup(text: str) -> str:
 
 
 def parse_nav(mkdocs_yml: str) -> list:
-    """Return nav as a list of ("page", rel) / ("section", title, children)."""
+    """Return nav as a list of ("page", rel) / ("link", title, url) / ("section", title, children)."""
     lines = mkdocs_yml.splitlines()
     start = next(i for i, l in enumerate(lines) if l.rstrip() == "nav:")
     items: list[tuple[int, str]] = []
@@ -107,6 +107,10 @@ def parse_nav(mkdocs_yml: str) -> list:
                 title = body[:-1].strip()
                 children, pos = build(pos + 1, items[pos + 1][0]) if pos + 1 < len(items) and items[pos + 1][0] > indent else ([], pos + 1)
                 out.append(("section", title, children))
+            elif ": " in body and re.match(r"https?://", body.split(": ", 1)[1].strip()):
+                title, url = (x.strip() for x in body.split(": ", 1))
+                out.append(("link", title, url))
+                pos += 1
             elif ": " in body and body.split(": ", 1)[1].endswith(".md"):
                 out.append(("page", body.split(": ", 1)[1].strip()))
                 pos += 1
@@ -143,7 +147,7 @@ def nav_pages(nav: list) -> list[str]:
     for item in nav:
         if item[0] == "page":
             out.append(item[1])
-        else:
+        elif item[0] == "section":
             out.extend(nav_pages(item[2]))
     return out
 
@@ -301,6 +305,9 @@ def sidebar_block(nav: list, lang: str, pages: dict[tuple[str, str], Page], tran
                 continue
             p = pages[(item[1], lang)]
             lines.append(f"{pad}- [{p.title}]({p.wiki})")
+        elif item[0] == "link":
+            title = translations.get(item[1], item[1]) if lang == "ru" else item[1]
+            lines.append(f"{pad}- [{title}]({item[2]})")
         else:
             title = translations.get(item[1], item[1]) if lang == "ru" else item[1]
             lines.append(f"{pad}- **{title}**")

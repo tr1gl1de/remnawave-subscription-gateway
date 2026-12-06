@@ -142,5 +142,13 @@ class FullRun(unittest.TestCase):
                     self.assertIn(target.split("#")[0], names, f"{f.name} -> {target}")
 
 
+class ExternalNavLinkTest(unittest.TestCase):
+    def test_external_links_are_kept_out_of_pages(self):
+        yml = "nav:\n  - API:\n      - api/index.md\n      - OpenAPI reference: https://example.com/openapi/\n"
+        nav = d2w.parse_nav(yml)
+        self.assertEqual(d2w.nav_pages(nav), ["api/index.md"])
+        self.assertEqual(nav[0][2][1], ("link", "OpenAPI reference", "https://example.com/openapi/"))
+
+
 if __name__ == "__main__":
     unittest.main()

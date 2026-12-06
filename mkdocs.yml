@@ -9,6 +9,7 @@ site_dir: site
 theme:
   name: material
   language: ru
+  custom_dir: docs-overrides
   features:
     - navigation.sections
     - navigation.top
@@ -39,6 +40,7 @@ plugins:
             Operate: Эксплуатация
             Contribute: Участие в разработке
             ADRs: ADR
+            OpenAPI reference: Справочник OpenAPI
         - locale: en
           name: English
           build: true
@@ -75,6 +77,7 @@ nav:
   - API:
       - api/index.md
       - api/authentication.md
+      - OpenAPI reference: https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/
   - Compatibility:
       - compatibility.md
   - Operate:

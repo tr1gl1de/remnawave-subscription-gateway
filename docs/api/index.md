@@ -130,6 +130,8 @@
 
 ## Справочник OpenAPI { #openapi-reference }
 
+Опубликованный справочник по ветке `dev`: [HTML (Redoc)](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/), [openapi.json](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.json), [openapi.yaml](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.yaml), [openapi.d.ts](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.d.ts). Он пересобирается при каждом изменении в `dev` и может опережать последний релиз; спецификация конкретной версии лежит в её релизном архиве.
+
 Полная схема (идентификаторы операций, DTO, примеры, валидация) — это **генерируемый артефакт**, а не написанный здесь вручную текст. Она создаётся из таблицы маршрутов и объявлений операций в `src/openapi.rs` и содержит ровно маршруты под `/api/v1`: без `/healthz`, `/readyz` и `/metrics`. Каждая операция требует схему bearer `bearerAuth` и документирует конверт ошибок `401` и `503`; описание документа охватывает пагинацию (`cursor`, `limit` до 100), семантику повторов, `If-Match`/`409` для настроек и ответы ротации с `no-store`. У `DELETE /devices/blocked-response` есть JSON-тело запроса, которое `laravel-openapi` 0.2.0 документирует для любого метода.
 
 Экспортируйте её без PostgreSQL, Valkey, апстрима и секретов:
