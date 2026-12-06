@@ -172,9 +172,10 @@ jobs:
           cp "out/${name}.tar.gz" out/remnawave-subscription-gateway.tar.gz
           cp "out/${name}/docker-compose.yml" out/docker-compose.yml
           cp "out/${name}/.env.example" out/.env.example
+          cp deploy/install.sh out/install.sh
           rm -rf "out/${name}"
           cd out
-          sha256sum ./*.tar.gz docker-compose.yml .env.example | sed 's| \./| |' > SHA256SUMS
+          sha256sum ./*.tar.gz docker-compose.yml .env.example install.sh | sed 's| \./| |' > SHA256SUMS
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
@@ -183,4 +184,5 @@ jobs:
             out/*.tar.gz
             out/docker-compose.yml
             out/.env.example
+            out/install.sh
             out/SHA256SUMS

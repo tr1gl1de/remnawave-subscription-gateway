@@ -23,6 +23,15 @@ grep -Eq '^    image: ghcr\.io/tr1gl1de/remnawave-subscription-gateway:[0-9A-Za-
 [ "$(grep -c CHANGE_ME_DB_PASSWORD "$EX" | tr -d ' ')" -ge 3 ] # comment + DATABASE_URL + POSTGRES_PASSWORD
 echo "ok: example"
 
+echo "== install.sh: shellcheck and offline tests"
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -x "$ROOT/deploy/install.sh" "$ROOT/tests/install/test_install.sh"
+else
+  docker run --rm -v "$ROOT:/mnt:ro" -w /mnt koalaman/shellcheck:stable -x deploy/install.sh tests/install/test_install.sh
+fi
+bash "$ROOT/tests/install/test_install.sh"
+echo "ok: install.sh"
+
 echo "== generating dummy certificate"
 mkdir -p "$TMP/live/example.com"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=example.com" \
