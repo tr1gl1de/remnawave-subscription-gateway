@@ -24,9 +24,17 @@ Business behavior is developed test-first (red, green, refactor). Exploratory sp
 | Auth | bootstrap, reset, rotate, grace, previous-token limits, concurrent rotation, CLI sync, no resurrection, unauthorized routes, management storage errors |
 | Delivery | Nginx fallback and fail-closed, OpenAPI offline generation and contract, Compose syntax, integration smoke |
 
+## End-to-end suite
+
+`scripts/e2e.sh` starts real PostgreSQL 18.6 and Valkey 9.1.2, a mock Remnawave upstream (`tests/e2e/mock_upstream.py`, deterministic body, `ETag`, `If-None-Match` handling, request recording), the gateway image and nginx 1.30 with the `deploy/nginx` configs (only the listen port changed, self-signed certificates, `curl --resolve` for `Host` routing). It prints a PASS/FAIL table and exits non-zero on any failure. Build the image first: `docker build -t rsg:e2e .`.
+
+It covers first-start migrations, both token bootstrap paths, passthrough, blocking in all three formats, unblock refresh without `304`, expiry, PostgreSQL and Valkey outages with fail-open and fail-closed, recovery without a restart, Nginx fallback and fail-closed behavior, the management API through Nginx, token rotation with grace, and `/healthz`, `/readyz`, `/metrics`. Expiry uses one controlled 6 s wait; recovery is polled with a deadline.
+
+Docker bridge networking hangs on the reference dev machine (WSL2), so every container joins one anchor container's network namespace (`--network container:<anchor>`) and talks over `127.0.0.1`. For that reason `deploy/docker-compose.yml` itself is **not** exercised end to end; the same images and environment run through `docker run`. Compose is only syntax-checked by `scripts/validate-deploy.sh`.
+
 ## Benchmarks
 
-k6 against a mock upstream: direct baseline versus gateway for allowed warm, allowed cold, blocked and outage, at several concurrency levels, reporting CPU, RSS, p50/p95/p99 and error rate on fixed hardware and versions. Numbers are published only when measured; there is no throughput guarantee.
+`scripts/bench.sh` runs k6 (`bench/k6.js`, `grafana/k6` image) against an nginx mock upstream with a fixed 2 KiB body: direct baseline versus gateway for allowed warm, allowed cold, blocked and outage at 10, 50 and 200 VUs, reporting CPU and RSS (`docker stats`), p50/p95/p99, RPS and error rate, with hardware and versions recorded in `bench/results/<date>.md`. Published numbers and caveats: [Benchmarks](../operate/benchmarks.md). There is no throughput guarantee.
 
 ## Commands
 
