@@ -22,6 +22,6 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | G15 | Final docs/release validation | G11,G13,G14 | opus | DONE | Outage bug root-caused (TTL-bounded enforcement, not epoch/L1 loss) and fixed: known blocks stay enforced from L1 while storage cannot answer; 6 new policy tests (3 red first). CLIENT_FORMAT_RULES wired (config + hot path tests). Latency histograms gateway_policy_lookup_seconds / gateway_upstream_seconds. fmt, clippy -D warnings, cargo test green; 167 tests also green on real PostgreSQL 18.6 + Valkey 9.1.2; scripts/e2e.sh 94/94 on rsg:g15; validate-deploy.sh ok; mkdocs --strict + lychee --offline 0 errors; cargo deny check ok (0.22.3); release checklist in docs/operate/release-checklist.md |
 
 ## Known blockers
-- CI on GitHub: all 8 CI jobs green on dev (b7dea00).
+- CI on GitHub: all 8 CI jobs green on dev; dev image published to GHCR (`dev`, `sha-*`, amd64+arm64 on native runners, ~5 min). release.yml uses the same pattern but has never run.
 - Dev host: Docker published ports and container↔container bridge traffic hang. Workaround: shared network namespace (`docker run --network container:<pg>`).
 - Owner decisions: no license (all rights reserved, 2026-12-06); management API semantics confirmed (409 on stale If-Match, re-block replaces override, token-protected /api/v1/health, rate limiting in Nginx). Pending: stable release, production deploy.
