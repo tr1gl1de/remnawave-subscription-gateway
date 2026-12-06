@@ -132,6 +132,7 @@ Lines that depend on your Remnawave installation are marked with a `Remnawave` c
 ### 3. Start and check
 
 ```bash
+cd /opt/subscription-gateway   # the gateway directory
 docker compose config -q && docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
@@ -294,6 +295,7 @@ docker network ls | grep remnawave-network
 ### 3. Start
 
 ```bash
+cd /opt/subscription-gateway   # the gateway directory
 docker compose config -q && docker compose up -d
 docker compose ps
 ```
@@ -307,6 +309,7 @@ Never run `docker compose down -v` on an installation with data: it deletes the 
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
 curl -fsS http://127.0.0.1:3021/readyz      # JSON shows schemaReady, managementReady
+cd /opt/subscription-gateway   # the gateway directory
 docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TOKEN is set
 ```
 

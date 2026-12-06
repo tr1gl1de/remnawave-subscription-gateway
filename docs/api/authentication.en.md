@@ -25,7 +25,13 @@ The commands connect to PostgreSQL themselves (`DATABASE_URL`), so they work whe
 | `gateway token:revoke-previous` | End the grace period now. |
 | `gateway token:reset` | Local admin recovery: immediately revokes the current and previous tokens and issues a new one (also creates state when none exists). Asks for confirmation; without a terminal it aborts unless you pass `--force`. |
 
-In Docker: `docker compose exec gateway gateway token:status`.
+In Docker the commands run inside the gateway container. Run `docker compose` **from the gateway directory** (where its `docker-compose.yml` lives, `/opt/subscription-gateway` by default), not from the Remnawave directory, otherwise you get `service "gateway" is not running`. Or address the container by name from any directory (see `docker ps`; with an install in `/opt/subscription-gateway` it is `subscription-gateway-gateway-1`):
+
+```bash
+cd /opt/subscription-gateway && docker compose exec gateway gateway token:status
+# or from any directory:
+docker exec -it subscription-gateway-gateway-1 gateway token:status
+```
 
 ## Rotation over the API
 

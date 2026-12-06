@@ -25,7 +25,13 @@ API управления авторизуется одним bearer-токено
 | `gateway token:revoke-previous` | Завершить льготный период немедленно. |
 | `gateway token:reset` | Локальное административное восстановление: немедленно отзывает текущий и предыдущий токены и выдаёт новый (также создаёт состояние, если его нет). Запрашивает подтверждение; без терминала прерывается, если не передать `--force`. |
 
-В Docker: `docker compose exec gateway gateway token:status`.
+В Docker команды выполняются внутри контейнера шлюза. `docker compose` нужно запускать **из каталога шлюза** (где лежит его `docker-compose.yml`, по умолчанию `/opt/subscription-gateway`), а не из каталога Remnawave — иначе будет `service "gateway" is not running`. Либо обращайтесь к контейнеру по имени из любого каталога (имя видно в `docker ps`, при установке в `/opt/subscription-gateway` это `subscription-gateway-gateway-1`):
+
+```bash
+cd /opt/subscription-gateway && docker compose exec gateway gateway token:status
+# или из любого каталога:
+docker exec -it subscription-gateway-gateway-1 gateway token:status
+```
 
 ## Ротация через API
 

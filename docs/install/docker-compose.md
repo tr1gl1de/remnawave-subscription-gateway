@@ -132,6 +132,7 @@ chmod 600 docker-compose.yml
 ### 3. Запустите и проверьте
 
 ```bash
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose config -q && docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
@@ -294,6 +295,7 @@ docker network ls | grep remnawave-network
 ### 3. Запустите
 
 ```bash
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose config -q && docker compose up -d
 docker compose ps
 ```
@@ -307,6 +309,7 @@ docker compose ps
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
 curl -fsS http://127.0.0.1:3021/readyz      # JSON shows schemaReady, managementReady
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TOKEN is set
 ```
 

@@ -56,6 +56,7 @@ Set at least `GATEWAY_IMAGE` (pin a version), `POSTGRES_PASSWORD`, `REMNAWAVE_NE
 ## 5. Start the stack
 
 ```bash
+cd /opt/subscription-gateway   # the gateway directory
 docker compose config -q && docker compose up -d
 docker compose ps
 ```
@@ -67,6 +68,7 @@ Migrations run automatically in the background (`AUTO_MIGRATE=true`). The gatewa
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
 curl -fsS http://127.0.0.1:3021/readyz      # proxy ready; JSON shows schemaReady, managementReady
+cd /opt/subscription-gateway   # the gateway directory
 docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TOKEN is set
 docker compose exec gateway gateway token:status
 ```
@@ -119,6 +121,7 @@ Block a test device, request its subscription (blocked response, with the marker
 ## 11. Rotate the token
 
 ```bash
+cd /opt/subscription-gateway   # the gateway directory
 docker compose exec gateway gateway token:rotate
 # switch your clients to the new token, then:
 docker compose exec gateway gateway token:revoke-previous
@@ -131,6 +134,7 @@ docker compose exec gateway gateway token:revoke-previous
 Back up PostgreSQL first, then pull. Pending migrations run on start.
 
 ```bash
+cd /opt/subscription-gateway   # the gateway directory
 docker compose exec -T postgres pg_dump -U gateway gateway | gzip > gateway-$(date +%F).sql.gz
 docker compose pull && docker compose up -d
 ```

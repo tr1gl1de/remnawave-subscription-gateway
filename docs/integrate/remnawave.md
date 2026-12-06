@@ -56,6 +56,7 @@ openssl rand -hex 32   # optional MANAGEMENT_API_TOKEN (bootstrap only)
 ## 5. Запустите стек
 
 ```bash
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose config -q && docker compose up -d
 docker compose ps
 ```
@@ -67,6 +68,7 @@ docker compose ps
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
 curl -fsS http://127.0.0.1:3021/readyz      # proxy ready; JSON shows schemaReady, managementReady
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TOKEN is set
 docker compose exec gateway gateway token:status
 ```
@@ -119,6 +121,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" $API/...   # see the API reference fo
 ## 11. Ротация токена
 
 ```bash
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose exec gateway gateway token:rotate
 # switch your clients to the new token, then:
 docker compose exec gateway gateway token:revoke-previous
@@ -131,6 +134,7 @@ docker compose exec gateway gateway token:revoke-previous
 Сначала сделайте резервную копию PostgreSQL, затем выполните pull. Ожидающие миграции выполняются при запуске.
 
 ```bash
+cd /opt/subscription-gateway   # каталог шлюза
 docker compose exec -T postgres pg_dump -U gateway gateway | gzip > gateway-$(date +%F).sql.gz
 docker compose pull && docker compose up -d
 ```
