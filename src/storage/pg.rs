@@ -40,6 +40,10 @@ fn unavailable(e: laravel::Error) -> StoreError {
     StoreError::Unavailable(e.to_string())
 }
 
+/// The `app_settings` key of the global blocked-response layer. A missing row (or version 0) means
+/// the built-in defaults.
+pub const GLOBAL_SETTINGS_KEY: &str = "blocked_response";
+
 /// The name of the gateway's connection in a standalone [`DatabaseManager`].
 const CONNECTION: &str = "gateway";
 
@@ -354,6 +358,24 @@ impl Pg {
             .select_one()
             .await?,
         )
+    }
+
+    /// Lock a settings row for a read-modify-write, creating an empty version-0 row first, so
+    /// that concurrent first writes serialize on the row too. Returns the layer and version.
+    pub async fn lock_setting_or_empty(
+        tx: &mut Tx,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<(Value, i64), DbError> {
+        let empty = Value::Object(Default::default());
+        db::query!(
+            tx,
+            "INSERT INTO app_settings (key, value, version, created_at, updated_at) \
+             VALUES ({key}, {empty}, 0, {now}, {now}) ON CONFLICT (key) DO NOTHING"
+        )
+        .insert()
+        .await?;
+        Self::lock_setting(tx, key).await?.ok_or(DbError::NotFound)
     }
 
     pub async fn put_setting(
