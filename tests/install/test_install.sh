@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Offline tests for deploy/install.sh: docker, certbot and curl are stubbed through PATH.
+# Needs bash, openssl, GNU coreutils. Run: bash tests/install/test_install.sh
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+INSTALL="$ROOT/deploy/install.sh"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+STUBS="$T/stubs"; CERTBOT_DIR="$T/certbot-bin"; FIX="$T/fixtures"; LIVE="$T/live"
+mkdir -p "$STUBS" "$CERTBOT_DIR" "$FIX" "$LIVE" "$T/remnawave"
+export STUB_LOG="$T/calls.log" FIXTURES="$FIX" LE_LIVE="$T/le-live" GATEWAY_INSTALL_LETSENCRYPT_LIVE="$T/le-live"
+: >"$STUB_LOG"
+
+fails=0
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+check() { # description command...
+  local d="$1"; shift
+  if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi
+}
+
+# ---- fixture certificates
+mkcert() { # dir cn sans [days]
+  mkdir -p "$LIVE/$1"
+  openssl req -x509 -newkey rsa:2048 -nodes -days "${4:-30}" -subj "/CN=$2" -addext "subjectAltName=$3" \
+    -keyout "$LIVE/$1/privkey.pem" -out "$LIVE/$1/fullchain.pem" 2>/dev/null
+}
+mkcert example.com example.com "DNS:example.com,DNS:*.example.com"
+mkcert other.org other.org "DNS:other.org,DNS:www.other.org"
+# Expired certificate: signed with `openssl ca` and a past validity window.
+mkdir -p "$T/ca" "$LIVE/expired"
+: >"$T/ca/index.txt"; echo 01 >"$T/ca/serial"
+cat >"$T/ca/ca.cnf" <<CNF
+[ca]
+default_ca = c
+[c]
+database = $T/ca/index.txt
+new_certs_dir = $T/ca
+serial = $T/ca/serial
+default_md = sha256
+policy = p
+copy_extensions = copy
+unique_subject = no
+[p]
+commonName = supplied
+CNF
+openssl req -newkey rsa:2048 -nodes -subj "/CN=gateway-api.example.com" -addext "subjectAltName=DNS:gateway-api.example.com" \
+  -keyout "$LIVE/expired/privkey.pem" -out "$T/ca/req.pem" 2>/dev/null
+openssl ca -batch -selfsign -config "$T/ca/ca.cnf" -keyfile "$LIVE/expired/privkey.pem" -in "$T/ca/req.pem" \
+  -out "$LIVE/expired/fullchain.pem" -startdate 20200101000000Z -enddate 20200102000000Z -notext 2>/dev/null
+
+# ---- stubs
+cat >"$STUBS/docker" <<'SH'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUB_LOG"
+case "$1 $2" in
+  "info "*) exit 0 ;;
+  "compose version") echo "Docker Compose version v2.29.0"; exit 0 ;;
+  "network ls") printf 'bridge\nremnawave-network\n'; exit 0 ;;
+  "ps --filter") printf 'remnawave-subscription-page\nremnawave-nginx\n'; exit 0 ;;
+  "inspect --format")
+    case "$3" in *ExposedPorts*) echo "3010/tcp" ;; *) echo "/remnawave-subscription-page" ;; esac
+    exit 0 ;;
+esac
+[ "$1" = compose ] && exit 0
+exit 0
+SH
+cat >"$STUBS/curl" <<'SH'
+#!/usr/bin/env bash
+echo "curl $*" >>"$STUB_LOG"
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac
+done
+src="$FIXTURES/$(basename "$url")"
+[ -n "${CURL_FAIL:-}" ] && exit 22
+case "$url" in *releases/*) [ -n "${NO_RELEASE:-}" ] && exit 22; src="$FIXTURES/release/$(basename "$url")" ;; esac
+[ -f "$src" ] || exit 22
+cp "$src" "$out"
+SH
+cat >"$CERTBOT_DIR/certbot" <<SH
+#!/usr/bin/env bash
+echo "certbot \$*" >>"\$STUB_LOG"
+if [ "\$1" = certonly ] || [[ " \$* " == *" certonly "* ]]; then
+  d=""; while [ \$# -gt 0 ]; do [ "\$1" = -d ] && d="\$2"; shift; done
+  mkdir -p "\$LE_LIVE/\$d"
+  cp "$LIVE/example.com/fullchain.pem" "\$LE_LIVE/\$d/fullchain.pem"
+  cp "$LIVE/example.com/privkey.pem" "\$LE_LIVE/\$d/privkey.pem"
+  exit 0
+fi
+if [ -n "\${CERTBOT_EMPTY:-}" ]; then echo "No certificates found."; exit 0; fi
+cat <<OUT
+Found the following certs:
+  Certificate Name: example.com
+    Serial Number: 1
+    Key Type: ECDSA
+    Domains: example.com *.example.com
+    Expiry Date: 2099-01-01 00:00:00+00:00 (VALID: 30 days)
+    Certificate Path: $LIVE/example.com/fullchain.pem
+    Private Key Path: $LIVE/example.com/privkey.pem
+  Certificate Name: old
+    Domains: gateway-api.example.com
+    Expiry Date: 2020-01-02 00:00:00+00:00 (INVALID: EXPIRED)
+    Certificate Path: $LIVE/expired/fullchain.pem
+    Private Key Path: $LIVE/expired/privkey.pem
+OUT
+SH
+cat >"$STUBS/getent" <<'SH'
+#!/usr/bin/env bash
+echo "${GETENT_ADDR:-203.0.113.5} STREAM $2"
+SH
+cat >"$STUBS/ip" <<'SH'
+#!/usr/bin/env bash
+echo "2: eth0    inet 203.0.113.5/24 brd 203.0.113.255 scope global eth0"
+SH
+cat >"$STUBS/ss" <<'SH'
+#!/usr/bin/env bash
+echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port"
+[ -z "${SS_BUSY:-}" ] || echo "LISTEN 0 511 0.0.0.0:80 0.0.0.0:*"
+echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+SH
+chmod +x "$STUBS"/* "$CERTBOT_DIR/certbot"
+
+# ---- release / dev fixtures
+mkdir -p "$FIX/release"
+cp "$ROOT/deploy/docker-compose.yml" "$FIX/docker-compose.yml"
+cp "$ROOT/deploy/.env.example" "$FIX/.env.example"
+cp "$ROOT/deploy/docker-compose.yml" "$FIX/release/docker-compose.yml"
+sed 's|^GATEWAY_IMAGE=.*|GATEWAY_IMAGE=ghcr.io/tr1gl1de/remnawave-subscription-gateway:9.9.9|' "$ROOT/deploy/.env.example" >"$FIX/release/.env.example"
+(cd "$FIX/release" && sha256sum docker-compose.yml .env.example >SHA256SUMS)
+
+printf 'CUSTOM_SUB_PREFIX=sub\nOTHER=1\n' >"$T/remnawave/.env"
+
+run() { # args...: run installer with stubs on PATH
+  PATH="$STUBS:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$LIVE/*/fullchain.pem" \
+    bash "$INSTALL" --remnawave-dir "$T/remnawave" "$@"
+}
+run_certbot() {
+  PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$LIVE/*/fullchain.pem" \
+    bash "$INSTALL" --remnawave-dir "$T/remnawave" "$@"
+}
+val() { grep -m1 "^$2=" "$1/.env" | cut -d= -f2-; }
+DOMAIN=gateway-api.example.com
+
+# ---- 1. dev channel, certbot present, wildcard found
+D="$T/inst1"
+run_certbot --channel dev --dir "$D" --api-domain "$DOMAIN" --yes >"$T/out1" 2>&1 </dev/null || { cat "$T/out1"; fail "install runs"; }
+check "image is :dev" test "$(val "$D" GATEWAY_IMAGE)" = "ghcr.io/tr1gl1de/remnawave-subscription-gateway:dev"
+check "trusted host set" test "$(val "$D" MANAGEMENT_TRUSTED_HOSTS)" = "$DOMAIN"
+check "fail-open default" test "$(val "$D" FAIL_OPEN_ENABLED)" = true
+check "network detected" test "$(val "$D" REMNAWAVE_NETWORK)" = remnawave-network
+check "subscription url detected" test "$(val "$D" REMNAWAVE_SUBSCRIPTION_URL)" = "http://remnawave-subscription-page:3010"
+check "prefix from Remnawave .env" test "$(val "$D" SUBSCRIPTION_PATH_PREFIX)" = sub
+check "postgres password is 64 hex" bash -c "[[ \"$(val "$D" POSTGRES_PASSWORD)\" =~ ^[0-9a-f]{64}\$ ]]"
+check ".env mode 600" test "$(stat -c %a "$D/.env")" = 600
+check "dir mode 700" test "$(stat -c %a "$D")" = 700
+check "nginx uses wildcard cert path" grep -q "ssl_certificate $LIVE/example.com/fullchain.pem;" "$D/nginx/gateway-api.conf"
+check "nginx uses wildcard key path" grep -q "ssl_certificate_key $LIVE/example.com/privkey.pem;" "$D/nginx/gateway-api.conf"
+check "nginx server_name" grep -q "server_name $DOMAIN;" "$D/nginx/gateway-api.conf"
+check "nginx has no CHANGE_ME" bash -c "! grep -q CHANGE_ME '$D/nginx/gateway-api.conf'"
+check "compose up never called" bash -c "! grep -q 'docker compose up' '$STUB_LOG'"
+check "compose config validated" grep -q "docker compose config -q" "$STUB_LOG"
+check "dev warning shown" grep -qi "TESTING ONLY" "$T/out1"
+check "password not echoed" bash -c "! grep -q '$(val "$D" POSTGRES_PASSWORD)' '$T/out1'"
+check "summary has next steps" grep -q "docker compose up -d" "$T/out1"
+
+# ---- 2. rerun: refuses without --force, keeps .env with --force
+check "rerun without --force refused" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$D' --api-domain $DOMAIN --yes </dev/null"
+pw="$(val "$D" POSTGRES_PASSWORD)"
+echo "EXTRA_MARK=1" >>"$D/.env"
+run --channel dev --dir "$D" --api-domain "$DOMAIN" --yes --force >"$T/out2" 2>&1 </dev/null || { cat "$T/out2"; fail "force rerun"; }
+check ".env kept on --force" test "$(val "$D" POSTGRES_PASSWORD)" = "$pw"
+check ".env custom line kept" grep -q '^EXTRA_MARK=1$' "$D/.env"
+check "summary reports kept .env" grep -q "kept" "$T/out2"
+
+# ---- 3. dry run writes nothing
+D3="$T/inst3"
+run --channel dev --dir "$D3" --api-domain "$DOMAIN" --yes --dry-run >"$T/out3" 2>&1 </dev/null || fail "dry-run runs"
+check "dry-run creates nothing" test ! -e "$D3"
+check "dry-run reports" grep -q "DRY RUN" "$T/out3"
+
+# ---- 4. invalid domains / missing domain
+for bad in 'bad_domain.example.com' 'a;b.example.com' 'example' '-x.example.com' '*.example.com' 'x.example.com/../a'; do
+  check "invalid domain rejected: $bad" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$T/inst4' --api-domain '$bad' --yes </dev/null"
+done
+check "missing domain fails with --yes" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --channel dev --dir '$T/inst4' --yes </dev/null"
+check "nothing created for invalid input" test ! -e "$T/inst4"
+
+# ---- 5. wildcard matches exactly one label (no certbot: file scan only)
+D5="$T/inst5"
+run --channel dev --dir "$D5" --api-domain a.b.example.com --yes >"$T/out5" 2>&1 </dev/null || { cat "$T/out5"; fail "install a.b"; }
+check "a.b.example.com not covered by *.example.com" grep -q "CHANGE_ME" "$D5/nginx/gateway-api.conf"
+check "certificate reported as not found" grep -q "certificate:   not found" "$T/out5"
+check "cert instructions printed" grep -q "certbot certonly" "$T/out5"
+D5b="$T/inst5b"
+run --channel dev --dir "$D5b" --api-domain example.com --yes >"$T/out5b" 2>&1 </dev/null || fail "install apex"
+check "apex matched by exact SAN (file scan, no certbot)" grep -q "ssl_certificate $LIVE/example.com/fullchain.pem;" "$D5b/nginx/gateway-api.conf"
+
+# ---- 6. expired certificate is skipped
+D6="$T/inst6"
+GATEWAY_INSTALL_CERT_GLOBS="$LIVE/expired/fullchain.pem" PATH="$STUBS:$PATH" bash "$INSTALL" --remnawave-dir "$T/remnawave" --channel dev --dir "$D6" --api-domain "$DOMAIN" --yes >"$T/out6" 2>&1 </dev/null || fail "install expired"
+check "expired certificate skipped" grep -q "CHANGE_ME" "$D6/nginx/gateway-api.conf"
+
+# ---- 7. release channel: verified, pinned image; fallback to dev; checksum tamper
+D7="$T/inst7"
+run --dir "$D7" --api-domain "$DOMAIN" --yes >"$T/out7" 2>&1 </dev/null || { cat "$T/out7"; fail "release install"; }
+check "release image pinned from bundle" test "$(val "$D7" GATEWAY_IMAGE)" = "ghcr.io/tr1gl1de/remnawave-subscription-gateway:9.9.9"
+D8="$T/inst8"
+NO_RELEASE=1 run --dir "$D8" --api-domain "$DOMAIN" --yes >"$T/out8" 2>&1 </dev/null || { cat "$T/out8"; fail "fallback install"; }
+check "falls back to dev when no release" test "$(val "$D8" GATEWAY_IMAGE)" = "ghcr.io/tr1gl1de/remnawave-subscription-gateway:dev"
+check "fallback warns" grep -qi "no release found" "$T/out8"
+check "explicit --channel release does not fall back" bash -c "! NO_RELEASE=1 PATH='$STUBS:$PATH' bash '$INSTALL' --channel release --dir '$T/inst9' --api-domain $DOMAIN --yes </dev/null"
+echo "tampered" >>"$FIX/release/docker-compose.yml"
+check "checksum mismatch aborts" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --dir '$T/inst10' --api-domain $DOMAIN --yes </dev/null"
+check "nothing installed after checksum failure" test ! -e "$T/inst10"
+
+# ---- 8. fail-closed
+D11="$T/inst11"
+run --channel dev --dir "$D11" --api-domain "$DOMAIN" --yes --fail-closed >/dev/null 2>&1 </dev/null || fail "fail-closed install"
+check "--fail-closed sets false" test "$(val "$D11" FAIL_OPEN_ENABLED)" = false
+
+# ---- 9. certificate issuance
+issue_run() { # extra env via caller; args...
+  PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$T/none/*.pem" CERTBOT_EMPTY=1 \
+    bash "$INSTALL" --channel dev --api-domain new.example.org --yes "$@" </dev/null
+}
+: >"$STUB_LOG"
+issue_run --dir "$T/i1" --issue-cert --email admin@example.org >"$T/o_i1" 2>&1 || { cat "$T/o_i1"; fail "issue run"; }
+check "standalone issuance when port 80 free" grep -q "certbot --standalone certonly -d new.example.org --non-interactive --agree-tos -m admin@example.org" "$STUB_LOG"
+check "issued cert paths in nginx config" grep -q "ssl_certificate $T/le-live/new.example.org/fullchain.pem;" "$T/i1/nginx/gateway-api.conf"
+check "summary says issued" grep -q "issued now" "$T/o_i1"
+check "no private key content printed" bash -c "! grep -q 'PRIVATE KEY' '$T/o_i1'"
+
+: >"$STUB_LOG"
+SS_BUSY=1 issue_run --dir "$T/i2" --issue-cert --email admin@example.org >"$T/o_i2" 2>&1 || fail "busy run"
+check "port 80 busy without --webroot: no issuance" bash -c "! grep -q certonly '$STUB_LOG'"
+check "port 80 busy: instructions shown" grep -q -- "--webroot PATH" "$T/o_i2"
+check "port 80 busy: placeholder cert path" grep -q CHANGE_ME "$T/i2/nginx/gateway-api.conf"
+
+mkdir -p "$T/webroot"
+: >"$STUB_LOG"
+SS_BUSY=1 issue_run --dir "$T/i3" --issue-cert --email admin@example.org --webroot "$T/webroot" --staging >"$T/o_i3" 2>&1 || fail "webroot run"
+check "webroot issuance with staging passthrough" grep -q "certbot --webroot -w $T/webroot certonly .* --staging" "$STUB_LOG"
+
+: >"$STUB_LOG"
+GETENT_ADDR=203.0.113.99 issue_run --dir "$T/i4" --issue-cert --email admin@example.org >"$T/o_i4" 2>&1 || fail "dns mismatch run"
+check "DNS mismatch declined by default" bash -c "! grep -q certonly '$STUB_LOG'"
+check "DNS mismatch warned" grep -q "not an address of this server" "$T/o_i4"
+
+: >"$STUB_LOG"
+issue_run --dir "$T/i5" >"$T/o_i5" 2>&1 || fail "yes without flag run"
+check "--yes without --issue-cert: no issuance" bash -c "! grep -q certonly '$STUB_LOG'"
+: >"$STUB_LOG"
+issue_run --dir "$T/i6" --issue-cert --no-issue-cert >/dev/null 2>&1 && fail "conflicting flags accepted"
+issue_run --dir "$T/i7" --issue-cert >"$T/o_i7" 2>&1 || fail "no email run"
+check "--issue-cert without --email non-interactive: skipped" bash -c "! grep -q certonly '$STUB_LOG'"
+
+: >"$STUB_LOG"
+run_certbot --channel dev --dir "$T/i8" --api-domain "$DOMAIN" --yes --issue-cert --email admin@example.org >/dev/null 2>&1 </dev/null || fail "existing cert run"
+check "existing wildcard found: no issuance" bash -c "! grep -q certonly '$STUB_LOG'"
+
+: >"$STUB_LOG"
+run_certbot --channel dev --dir "$T/i9" --api-domain "$DOMAIN" --yes --dry-run >/dev/null 2>&1 </dev/null || fail "dry run cert"
+check "dry-run never issues" bash -c "! grep -q certonly '$STUB_LOG'"
+
+# Interactive offer through a pty, when `script` is available.
+if command -v script >/dev/null 2>&1; then
+  : >"$STUB_LOG"
+  printf 'y\n' | PATH="$STUBS:$CERTBOT_DIR:$PATH" GATEWAY_INSTALL_CERT_GLOBS="$T/none/*.pem" CERTBOT_EMPTY=1 \
+    script -qec "bash '$INSTALL' --channel dev --dir '$T/i10' --api-domain new.example.org --email admin@example.org" /dev/null >"$T/o_i10" 2>&1 || true
+  check "interactive offer accepted with Y" grep -q "certbot --standalone certonly -d new.example.org" "$STUB_LOG"
+  check "interactive prompt text" grep -q "Выпустить сертификат" "$T/o_i10"
+fi
+
+echo
+if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
+echo "all install tests passed"

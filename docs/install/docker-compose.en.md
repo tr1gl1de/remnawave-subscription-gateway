@@ -2,6 +2,63 @@
 
 The gateway runs as its own Compose stack (gateway, PostgreSQL, Valkey) next to Remnawave and joins the Remnawave network to reach the Subscription Page. Only Docker with Compose is required.
 
+## Install with the script { #install-script }
+
+The shortest path: `install.sh` prepares a directory with the Compose stack, `.env` and an Nginx config for the management API domain, but **starts nothing**. The script looks for a certificate for that domain on the server and, if there is none, offers to issue one (Let's Encrypt, certbot).
+
+!!! warning
+    There is no stable release yet. Until the first release the script switches to the `:dev` build by itself (testing only) and warns loudly. Download it from the `dev` branch.
+
+Download and read the script first, then run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/tr1gl1de/remnawave-subscription-gateway/dev/deploy/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+After the first release the script is served from `https://github.com/tr1gl1de/remnawave-subscription-gateway/releases/latest/download/install.sh` (it is listed in the release `SHA256SUMS`). It asks only for the management API domain; everything else is autodetected. Without prompts: `sudo bash install.sh --api-domain gateway-api.example.com --yes`.
+
+### Options
+
+| Option | Default | Purpose |
+|---|---|---|
+| `--api-domain` | asked | Management API domain (for example `gateway-api.example.com`), strictly validated. |
+| `--dir` | `/opt/subscription-gateway` | Install directory. If it exists and is not empty, `--force` is required. |
+| `--channel release\|dev` | `release` | Latest release files verified with `SHA256SUMS`. If no release exists yet, falls back to `dev` automatically (testing only). An explicit `--channel release` never falls back. |
+| `--version X.Y.Z` | latest | A specific release. |
+| `--remnawave-dir` | `/opt/remnawave` if it has `.env` | Where to read `CUSTOM_SUB_PREFIX` and look for certificates. |
+| `--fail-closed` | off | `FAIL_OPEN_ENABLED=false`, see [Outage policy](../configure/outage-policy.md). |
+| `--force` | off | Reinstall into an existing directory: the compose file and Nginx config are overwritten, **`.env` is never overwritten**. |
+| `--dry-run` | off | Only print what would be done. |
+| `--issue-cert` / `--no-issue-cert` | asked | Issue a Let's Encrypt certificate for the domain without asking / never offer. With `--yes` issuance happens only with `--issue-cert`. |
+| `--email` | asked | Contact e-mail for certbot. An empty answer plus confirmation gives `--register-unsafely-without-email`. |
+| `--webroot PATH` | none | Issue with `certbot --webroot`; your Nginx must serve `/.well-known/acme-challenge/` from `PATH`. Without it `--standalone` is used when port 80 is free. |
+| `--staging` | off | Let's Encrypt staging CA (the certificate is not trusted). |
+| `--yes` | off | No prompts: defaults, fails if the domain is missing. |
+
+### What the script does
+
+- Checks Docker, `docker compose` v2, `curl`, `openssl`, `sha256sum`.
+- Downloads `docker-compose.yml` and `.env.example`, creates `.env` (mode 600, directory 700) with a random `POSTGRES_PASSWORD`, the domain in `MANAGEMENT_TRUSTED_HOSTS` and the pinned image.
+- Detects the `remnawave-network` network, the `*subscription-page*` container (address and port) and `CUSTOM_SUB_PREFIX` from the Remnawave `.env`. When there are several candidates (containers, certificates) it shows a numbered choice in a terminal; Enter accepts the best one.
+- Writes `nginx/gateway-api.conf`: the management domain server (`/api/v1/` only, `limit_req`, proxy to `127.0.0.1:3021`, everything else `404`).
+- Validates with `docker compose config -q` and prints at most three steps: certificate (if none found), Nginx (manual), `docker compose up -d`.
+
+What it does **not** do: start the stack, touch the Nginx configuration or Remnawave files, reload Nginx (you configure Nginx yourself; a ready reference is in `nginx/gateway-api.conf`), or install packages. After starting, create a token and switch the subscription Nginx as described in [Switch the Remnawave Nginx](#remnawave-nginx).
+
+### Certificate discovery
+
+Discovery is read-only. If `certbot` is installed, the output of `certbot certificates` is parsed (name, domains, expiry, paths); independently, `/etc/letsencrypt/live/*/fullchain.pem` and common Remnawave directories are scanned (`openssl x509 -ext subjectAltName -enddate`), so it works without certbot too. A certificate matches by exact SAN or by `*.parent` covering exactly one label (RFC 6125: `*.example.com` matches `gateway-api.example.com` but not `a.b.example.com`). Expired ones are skipped and the latest expiry wins. The found paths go into `nginx/gateway-api.conf`; if there is none and issuance is skipped, it contains `CHANGE_ME` and the script prints a `certbot certonly` command.
+
+### Issuing a certificate
+
+If no suitable certificate exists, the script asks `Выпустить сертификат Let's Encrypt для <domain>? [Y/n]` (issue a Let's Encrypt certificate for the domain?). Single domain only, HTTP-01; a wildcard needs a DNS challenge and stays manual: `certbot certonly --manual --preferred-challenges dns`. Before issuing it checks that the domain resolves to an address of this server (`getent` and `ip addr`, no external services); otherwise it warns and asks, default No. If `certbot` is missing it prints the install command (`apt`/`dnf`) but does not install packages. With port 80 free it uses `--standalone`. If port 80 is busy (for example the Remnawave Nginx) it stops nothing: pass `--webroot PATH` or obtain the certificate yourself and rerun. The private key is never printed. On success `nginx/gateway-api.conf` gets the `/etc/letsencrypt/live/<domain>/` paths.
+
+You can then continue with the [manual install](#ready-compose) or use what the script prepared.
+
+## Manual install
+
 Two ways:
 
 - **[Ready-to-copy `docker-compose.yml`](#ready-compose)**: one file, image already filled in, no `.env`. Copy it, set the password and domain, start it, then [switch the Remnawave Nginx](#remnawave-nginx).
