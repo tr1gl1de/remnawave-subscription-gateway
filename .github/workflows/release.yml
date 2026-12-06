@@ -147,21 +147,32 @@ jobs:
       - name: Assemble release bundle
         env:
           TAG: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
+          version="${TAG#v}"
           name="remnawave-subscription-gateway-${TAG}"
           mkdir -p "out/${name}"
-          cp deploy/docker-compose.yml deploy/.env.example "out/${name}/"
+          cp deploy/docker-compose.yml "out/${name}/"
+          # The bundled .env.example is a ready template pinned to this release's image.
+          sed "s|^GATEWAY_IMAGE=.*|GATEWAY_IMAGE=${IMAGE}:${version}|" deploy/.env.example > "out/${name}/.env.example"
+          grep -qx "GATEWAY_IMAGE=${IMAGE}:${version}" "out/${name}/.env.example"
           cp -r deploy/nginx "out/${name}/nginx"
           cp -r dist/openapi "out/${name}/openapi"
           tar -C out -czf "out/${name}.tar.gz" "${name}"
+          # Fixed names, so releases/latest/download/<file> always serves the latest release.
+          cp "out/${name}.tar.gz" out/remnawave-subscription-gateway.tar.gz
+          cp "out/${name}/docker-compose.yml" out/docker-compose.yml
+          cp "out/${name}/.env.example" out/.env.example
+          rm -rf "out/${name}"
           cd out
-          sha256sum "${name}.tar.gz" > SHA256SUMS
-          rm -rf "${name}"
+          sha256sum ./*.tar.gz docker-compose.yml .env.example | sed 's| \./| |' > SHA256SUMS
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
           generate_release_notes: true
           files: |
             out/*.tar.gz
+            out/docker-compose.yml
+            out/.env.example
             out/SHA256SUMS
