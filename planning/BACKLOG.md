@@ -24,4 +24,4 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 ## Known blockers
 - CI on GitHub: all 8 CI jobs green on dev; dev image published to GHCR (`dev`, `sha-*`, amd64+arm64 on native runners, ~5 min). release.yml uses the same pattern but has never run.
 - Dev host: Docker published ports and container↔container bridge traffic hang. Workaround: shared network namespace (`docker run --network container:<pg>`).
-- Owner decisions: no license (all rights reserved, 2026-12-06); management API semantics confirmed (409 on stale If-Match, re-block replaces override, token-protected /api/v1/health, rate limiting in Nginx). Pending: stable release, production deploy.
+- Owner decisions: no license (all rights reserved, 2026-12-06); management API semantics confirmed (409 on stale If-Match, re-block replaces override, token-protected /api/v1/health, rate limiting in Nginx); known blocks stay enforced from L1 for the whole storage outage, beyond cache TTLs (confirmed 2026-12-06). Pending: stable release, production deploy.
