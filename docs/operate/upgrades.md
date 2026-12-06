@@ -1,5 +1,18 @@
 # Обновления, резервное копирование и откат
 
+## Обновление скриптом { #upgrade-script }
+
+Для установки, сделанной [скриптом `install.sh`](../install/docker-compose.md#install-script), обновление одной командой:
+
+```bash
+sudo bash install.sh --upgrade            # последний релиз
+sudo bash install.sh --upgrade --version 0.2.0 --dir /opt/subscription-gateway
+```
+
+Скрипт скачивает файлы релиза с проверкой `SHA256SUMS`, делает резервные копии `docker-compose.yml`, `.env` (права 600) и `nginx/gateway-api.conf` как `<имя>.bak-<UTC-время>`, заменяет `docker-compose.yml`, меняет в `.env` только `GATEWAY_IMAGE` и дописывает недостающие ключи из нового `.env.example` со значениями по умолчанию (они перечислены в итоге). Он **ничего не запускает и не перезапускает**: в конце печатает команды `docker compose pull && docker compose up -d`, проверку `/readyz` и команды отката. Все параметры (`--dry-run`, `--force`, `--channel dev`) описаны в [таблице параметров](../install/docker-compose.md#install-script). Перед обновлением всё равно сделайте резервную копию PostgreSQL (шаг 2 ниже).
+
+Ручная процедура ниже остаётся основной: так обновляют установки без скрипта.
+
 ## Обновление
 
 1. Прочитайте [журнал изменений](https://github.com/tr1gl1de/remnawave-subscription-gateway/blob/dev/CHANGELOG.md) на предмет несовместимых изменений и миграций.

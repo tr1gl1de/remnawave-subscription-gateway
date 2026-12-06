@@ -23,11 +23,15 @@ grep -Eq '^    image: ghcr\.io/tr1gl1de/remnawave-subscription-gateway:[0-9A-Za-
 [ "$(grep -c CHANGE_ME_DB_PASSWORD "$EX" | tr -d ' ')" -ge 3 ] # comment + DATABASE_URL + POSTGRES_PASSWORD
 echo "ok: example"
 
+echo "== nginx example diffs are up to date (docs include them)"
+"$ROOT/scripts/gen-nginx-diffs.sh" --check
+echo "ok: diffs"
+
 echo "== install.sh: shellcheck and offline tests"
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -x "$ROOT/deploy/install.sh" "$ROOT/tests/install/test_install.sh"
+  shellcheck -x "$ROOT/deploy/install.sh" "$ROOT/tests/install/test_install.sh" "$ROOT/scripts/validate-deploy.sh" "$ROOT/scripts/gen-nginx-diffs.sh"
 else
-  docker run --rm -v "$ROOT:/mnt:ro" -w /mnt koalaman/shellcheck:stable -x deploy/install.sh tests/install/test_install.sh
+  docker run --rm -v "$ROOT:/mnt:ro" -w /mnt koalaman/shellcheck:stable -x deploy/install.sh tests/install/test_install.sh scripts/validate-deploy.sh scripts/gen-nginx-diffs.sh
 fi
 bash "$ROOT/tests/install/test_install.sh"
 echo "ok: install.sh"

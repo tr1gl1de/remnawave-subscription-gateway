@@ -215,6 +215,7 @@ check "explicit --channel release does not fall back" bash -c "! NO_RELEASE=1 PA
 echo "tampered" >>"$FIX/release/docker-compose.yml"
 check "checksum mismatch aborts" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --dir '$T/inst10' --api-domain $DOMAIN --yes </dev/null"
 check "nothing installed after checksum failure" test ! -e "$T/inst10"
+cp "$ROOT/deploy/docker-compose.yml" "$FIX/release/docker-compose.yml"   # undo the tampering for later sections
 
 # ---- 8. fail-closed
 D11="$T/inst11"
@@ -337,6 +338,137 @@ D27="$T/inst27"
 run --channel dev --dir "$D27" --api-domain "$DOMAIN" --yes --dry-run --lang ru >"$T/o_dry_ru" 2>&1 </dev/null || fail "ru dry run"
 check "dry run in Russian" grep -q "ПРОБНЫЙ ЗАПУСК" "$T/o_dry_ru"
 check "no stray msg keys in output" bash -c "! grep -hE '^(step_|ok_|err_|warn_|dry_|ns_|k_)[a-z_0-9]*\$' '$T/o_ru' '$T/o_en' '$T/o_dry_ru'"
+
+
+# ---- 11. --upgrade
+IMG_OLD="ghcr.io/tr1gl1de/remnawave-subscription-gateway:0.1.0"
+IMG_NEW="ghcr.io/tr1gl1de/remnawave-subscription-gateway:9.9.9"
+set_line() { sed -i "s|^$2=.*|$2=$3|" "$1/.env"; } # dir key value
+mk_old_install() { # dir: a previously installed stack with custom values and two keys missing from .env
+  run --channel dev --dir "$1" --api-domain "$DOMAIN" --yes >/dev/null 2>&1 </dev/null
+  set_line "$1" GATEWAY_IMAGE "$IMG_OLD"
+  set_line "$1" REMNAWAVE_SUBSCRIPTION_URL "http://custom-sub:4000"
+  grep -v -e '^FAIL_OPEN_ENABLED=' -e '^SUBSCRIPTION_PATH_PREFIX=' "$1/.env" >"$1/.env.tmp"
+  mv "$1/.env.tmp" "$1/.env"
+  printf 'MY_CUSTOM_KEY=keep me # not in example\n' >>"$1/.env"
+  chmod 600 "$1/.env"
+  echo '# user edited compose' >>"$1/docker-compose.yml"
+}
+only_image_changed() { # before after: every other line is kept, in order, at the top of the new file
+  local n
+  n="$(grep -vc '^GATEWAY_IMAGE=' "$1")"
+  diff <(grep -v '^GATEWAY_IMAGE=' "$1") <(grep -v '^GATEWAY_IMAGE=' "$2" | head -n "$n")
+}
+U="$T/up1"
+mk_old_install "$U"
+PW="$(val "$U" POSTGRES_PASSWORD)"
+cp "$U/.env" "$T/up1.env.before"
+: >"$STUB_LOG"
+run --upgrade --dir "$U" --yes >"$T/o_up1" 2>&1 </dev/null || { cat "$T/o_up1"; fail "upgrade runs"; }
+check "upgrade: image changed to the bundle's pinned value" test "$(val "$U" GATEWAY_IMAGE)" = "$IMG_NEW"
+check "upgrade: password kept" test "$(val "$U" POSTGRES_PASSWORD)" = "$PW"
+check "upgrade: custom value kept" test "$(val "$U" REMNAWAVE_SUBSCRIPTION_URL)" = "http://custom-sub:4000"
+check "upgrade: unknown user key kept" grep -qx 'MY_CUSTOM_KEY=keep me # not in example' "$U/.env"
+check "upgrade: only GATEWAY_IMAGE changed among existing lines" only_image_changed "$T/up1.env.before" "$U/.env"
+check "upgrade: missing key appended with default" test "$(val "$U" FAIL_OPEN_ENABLED)" = "$(grep -m1 '^FAIL_OPEN_ENABLED=' "$ROOT/deploy/.env.example" | cut -d= -f2-)"
+check "upgrade: second missing key appended" grep -q '^SUBSCRIPTION_PATH_PREFIX=' "$U/.env"
+check "upgrade: marker comment present" grep -Eq '^# added by install.sh --upgrade [0-9]{8}T[0-9]{6}Z$' "$U/.env"
+check "upgrade: added keys listed in summary" grep -q 'SUBSCRIPTION_PATH_PREFIX FAIL_OPEN_ENABLED' "$T/o_up1"
+check "upgrade: compose replaced" bash -c "! grep -q 'user edited compose' '$U/docker-compose.yml'"
+check "upgrade: compose backup keeps the old file" bash -c "grep -q 'user edited compose' '$U'/docker-compose.yml.bak-*"
+check "upgrade: .env backup is the pre-upgrade .env" bash -c "cmp -s '$T/up1.env.before' '$U'/.env.bak-*"
+check "upgrade: .env backup mode 600" bash -c "[ \"\$(stat -c %a '$U'/.env.bak-*)\" = 600 ]"
+check "upgrade: .env mode 600" test "$(stat -c %a "$U/.env")" = 600
+check "upgrade: compose backup mode 644" bash -c "[ \"\$(stat -c %a '$U'/docker-compose.yml.bak-*)\" = 644 ]"
+check "upgrade: nginx file backed up" bash -c "ls '$U'/nginx/gateway-api.conf.bak-*"
+check "upgrade: nginx file untouched" grep -q "server_name $DOMAIN;" "$U/nginx/gateway-api.conf"
+check "upgrade: never starts or restarts" bash -c "! grep -Eq 'docker compose (up|restart|down|pull)' '$STUB_LOG'"
+check "upgrade: summary old -> new image" grep -q "$IMG_OLD -> $IMG_NEW" "$T/o_up1"
+check "upgrade: summary next steps" grep -q "docker compose pull && docker compose up -d" "$T/o_up1"
+check "upgrade: summary readyz" grep -q "/readyz" "$T/o_up1"
+check "upgrade: summary rollback" grep -q "cp -p .env.bak-" "$T/o_up1"
+check "upgrade: summary links the docs" grep -q "docs/operate/upgrades.md" "$T/o_up1"
+check "upgrade: no password in output" bash -c "! grep -q '$PW' '$T/o_up1'"
+check "upgrade: no domain question" bash -c "! grep -qi 'API domain is required' '$T/o_up1'"
+check "upgrade: no ANSI escapes in non-TTY output" bash -c "! grep -q $'\033' '$T/o_up1'"
+check "upgrade: English output has no Russian" bash -c "! grep -qP '[А-Яа-я]' '$T/o_up1'"
+check "upgrade: release checksums verified" grep -q "checksums verified" "$T/o_up1"
+
+# idempotent: already on the target image
+nbak="$(find "$U" -maxdepth 1 -name '*.bak-*' | wc -l)"
+cp "$U/.env" "$T/up1.env.after"
+run --upgrade --dir "$U" --yes >"$T/o_up2" 2>&1 </dev/null || fail "idempotent upgrade exits 0"
+check "upgrade idempotent: says already on target" grep -q "Already on the target image" "$T/o_up2"
+check "upgrade idempotent: .env unchanged" cmp -s "$T/up1.env.after" "$U/.env"
+check "upgrade idempotent: no new backups" test "$(find "$U" -maxdepth 1 -name '*.bak-*' | wc -l)" = "$nbak"
+sleep 1
+run --upgrade --force --dir "$U" --yes >"$T/o_up3" 2>&1 </dev/null || fail "--force upgrade exits 0"
+check "upgrade --force: new backups created" test "$(find "$U" -maxdepth 1 -name '*.bak-*' | wc -l)" -gt "$nbak"
+check "upgrade --force: image stays on target" test "$(val "$U" GATEWAY_IMAGE)" = "$IMG_NEW"
+check "upgrade --force: nothing more to add" bash -c "! grep -q 'keys added' '$T/o_up3'"
+
+# refuses without an installation
+check "upgrade refuses without an installation" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$T/nothing' --yes </dev/null"
+check "upgrade refusal message is clear" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$T/nothing' --yes </dev/null 2>&1 | grep -q 'no installation found'"
+check "upgrade refusal creates nothing" test ! -e "$T/nothing"
+mkdir -p "$T/half"; echo x >"$T/half/docker-compose.yml"
+check "upgrade refuses without .env" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --upgrade --dir '$T/half' --yes </dev/null"
+
+# conflicts
+check "--upgrade conflicts with --api-domain" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$U' --api-domain $DOMAIN </dev/null 2>&1 | grep -q 'cannot be combined with --api-domain'"
+check "--upgrade conflicts with --issue-cert" bash -c "PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$U' --issue-cert </dev/null 2>&1 | grep -q 'cannot be combined with --issue-cert'"
+
+# dry run writes nothing
+U2="$T/up2"
+mk_old_install "$U2"
+cp "$U2/.env" "$T/up2.env.before"; cp "$U2/docker-compose.yml" "$T/up2.compose.before"
+: >"$STUB_LOG"
+run --upgrade --dry-run --dir "$U2" --yes >"$T/o_up_dry" 2>&1 </dev/null || { cat "$T/o_up_dry"; fail "upgrade dry run"; }
+check "upgrade dry run: .env untouched" cmp -s "$T/up2.env.before" "$U2/.env"
+check "upgrade dry run: compose untouched" cmp -s "$T/up2.compose.before" "$U2/docker-compose.yml"
+check "upgrade dry run: no backups" test "$(find "$U2" -maxdepth 1 -name '*.bak-*' | wc -l)" = 0
+check "upgrade dry run: nothing downloaded" bash -c "! grep -q '^curl' '$STUB_LOG'"
+check "upgrade dry run: says so" grep -q "DRY RUN" "$T/o_up_dry"
+
+# no automatic dev fallback in upgrade mode
+U3="$T/up3"
+mk_old_install "$U3"
+check "upgrade: no release means failure, not a dev fallback" bash -c "! NO_RELEASE=1 PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$U3' --yes </dev/null"
+check "upgrade: failed download leaves .env alone" test "$(val "$U3" GATEWAY_IMAGE)" = "$IMG_OLD"
+check "upgrade: failed download makes no backups" test "$(find "$U3" -maxdepth 1 -name '*.bak-*' | wc -l)" = 0
+# explicit dev channel: loud warning, :dev image
+run --upgrade --channel dev --dir "$U3" --yes >"$T/o_up_dev" 2>&1 </dev/null || { cat "$T/o_up_dev"; fail "upgrade dev"; }
+check "upgrade dev: image is :dev" test "$(val "$U3" GATEWAY_IMAGE)" = "ghcr.io/tr1gl1de/remnawave-subscription-gateway:dev"
+check "upgrade dev: loud warning" grep -qi "TESTING ONLY" "$T/o_up_dev"
+# pinned version
+U4="$T/up4"
+mk_old_install "$U4"
+run --upgrade --version 9.9.9 --dir "$U4" --yes >"$T/o_up_ver" 2>&1 </dev/null || { cat "$T/o_up_ver"; fail "upgrade --version"; }
+check "upgrade --version: pinned image" test "$(val "$U4" GATEWAY_IMAGE)" = "$IMG_NEW"
+# tampered checksum
+U5="$T/up5"
+mk_old_install "$U5"
+cp "$FIX/release/docker-compose.yml" "$T/compose.good"
+echo '# tampered' >>"$FIX/release/docker-compose.yml"
+check "upgrade: checksum mismatch aborts" bash -c "! PATH='$STUBS:$PATH' bash '$INSTALL' --lang en --upgrade --dir '$U5' --yes </dev/null"
+cp "$T/compose.good" "$FIX/release/docker-compose.yml"
+check "upgrade: checksum mismatch changes nothing" test "$(val "$U5" GATEWAY_IMAGE)" = "$IMG_OLD"
+
+# Russian output
+U6="$T/up6"
+mk_old_install "$U6"
+run --upgrade --lang ru --dir "$U6" --yes >"$T/o_up_ru" 2>&1 </dev/null || { cat "$T/o_up_ru"; fail "upgrade ru"; }
+check "upgrade ru: summary" grep -q "Обновлено в $U6 (ничего не запускалось и не перезапускалось)." "$T/o_up_ru"
+check "upgrade ru: next steps and rollback" grep -q "Для отката верните две резервные копии" "$T/o_up_ru"
+check "upgrade ru: migrations note" grep -q "миграции применяются автоматически" "$T/o_up_ru"
+check "upgrade ru: steps" grep -q "4/4 Готово" "$T/o_up_ru"
+check "upgrade ru: no English summary" bash -c "! grep -q 'Next steps' '$T/o_up_ru'"
+check "upgrade ru: no ANSI escapes" bash -c "! grep -q $'\033' '$T/o_up_ru'"
+run --upgrade --lang ru --dir "$T/nothing" --yes >"$T/o_up_ru_err" 2>&1 </dev/null || true
+check "upgrade ru: refusal in Russian" grep -q "ОШИБКА: в $T/nothing не найдена установка" "$T/o_up_ru_err"
+check "upgrade: no stray msg keys" bash -c "! grep -hE '^(u_|ok_up|k_|err_up|info_up|sum_up|dry_up)[a-z_0-9]*\$' '$T/o_up1' '$T/o_up_ru' '$T/o_up_dry'"
+check "--help documents --upgrade (en)" bash -c "bash '$INSTALL' --lang en --help | grep -q -- '--upgrade'"
+check "--help documents --upgrade (ru)" bash -c "bash '$INSTALL' --lang ru --help | grep -q -- '--upgrade'"
 
 echo
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
