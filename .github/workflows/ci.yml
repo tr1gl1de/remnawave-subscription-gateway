@@ -68,6 +68,11 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Apply migrations to the test database
+        run: cargo run --locked --bin gateway -- migrate --force --no-interaction
+        env:
+          APP_ENV: testing
+          DATABASE_URL: ${{ env.GATEWAY_TEST_DATABASE_URL }}
       - run: cargo test --locked
 
   deny:
@@ -117,8 +122,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Scan image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: gateway:ci
           severity: CRITICAL
           exit-code: "1"
