@@ -6,3 +6,4 @@
 /site
 /storage/logs
 /.claude/worktrees
+__pycache__/
