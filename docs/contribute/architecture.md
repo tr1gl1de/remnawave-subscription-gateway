@@ -1,31 +1,51 @@
 # Architecture
 
-One Rust process on the official Laravel for Rust framework, with two isolated HTTP routers sharing state:
+One Rust process on the official Laravel for Rust framework, with two isolated HTTP listeners sharing one `Gateway` state (policy engine, caches, settings snapshot, storage clients, metrics), as decided in [ADR 0001](../adr/0001-runtime-topology.md):
 
-| Listener | Default port | Purpose |
-|---|---|---|
-| Subscription | 3020 | Transparent proxy to the Remnawave subscription page; placeholder for blocked devices. |
-| Management | 3021 | Authenticated REST API, health, OpenAPI. Never reachable through the subscription router. |
+| Listener | Default port | Built with | Purpose |
+|---|---|---|---|
+| Subscription | 3020 | Raw Axum router, one fallback handler (`src/subscription/`) | Transparent proxy to the Remnawave subscription page; placeholder for blocked devices. No management routes. |
+| Management | 3021 | Laravel application (`Application::serve`) | Authenticated REST API under `/api/v1`, plus `/healthz`, `/readyz`, `/metrics` ([health](../operate/health.md)). |
 
 Nginx terminates TLS and routes domains. PostgreSQL and Valkey are private to the gateway's Compose project; only the upstream subscription page is reached over the Remnawave network.
 
+## Process lifecycle
+
+`src/main.rs` with no arguments (or `serve`):
+
+1. Builds the Laravel application. Invalid environment variables are printed one per line, and the process exits with code 1.
+2. Installs logging and starts one Tokio runtime.
+3. Resolves the `Gateway` singleton once and binds the subscription listener on `BIND_HOST:SUBSCRIPTION_PORT`. A bind failure exits with code 1.
+4. Spawns the background [startup task](../operate/health.md#startup) (`src/services/startup.rs`).
+5. Serves the management application on `BIND_HOST:MANAGEMENT_PORT`.
+
+SIGTERM or Ctrl+C stops both listeners. In-flight subscription requests get `SERVER_SHUTDOWN_TIMEOUT` to finish, as management requests do. Any other argument runs a framework console command (`migrate`, `token:*`, `list`). Migrations at startup run that same binary as a child process.
+
 ## Hot path
 
-1. Recognize a subscription path and format suffix, extract the exact `shortId` and the `x-hwid` header (value is never normalized).
-2. No HWID: proxy. Otherwise look up the decision: bounded in-memory L1, then Valkey L2, then an indexed PostgreSQL query. Allow and deny are cached explicitly and separately from misses and errors.
-3. Blocked: render the placeholder locally; the upstream is not called. Otherwise proxy.
-4. Decision unobtainable: proxy or `503`, per [outage policy](../configure/outage-policy.md). Outages are never cached as allow.
+1. Only `GET` and `HEAD` requests are evaluated, and only when all of these hold:
+    - The path is a Remnawave subscription path: `[/{SUBSCRIPTION_PATH_PREFIX}]/{shortId}[/{clientType}]`. Segments are percent-decoded and the prefix is matched case-insensitively, as the upstream router does, so encoding the path cannot evade a block.
+    - The request carries an `x-hwid` header.
+    - The `User-Agent` is not a browser one.
 
-Block expiry is checked on every hit and cache TTL is capped to it. Time uses a monotonic clock for durations and UTC for expiry.
+    Everything else is proxied unchanged, including assets, browser pages and `/api/v1/...`.
+2. The HWID value is never normalized. A malformed or repeated `x-hwid` header is counted and, with `MALFORMED_HWID_POLICY=passthrough` (default), proxied without evaluation.
+3. The decision for the exact `(shortId, HWID)` comes from the bounded in-memory L1, then Valkey L2, then an indexed PostgreSQL query, all within one lookup deadline. Allow and deny are cached explicitly; misses and errors are not.
+4. What happens next depends on the decision:
+    - **Blocked:** render the placeholder locally and return `200`; the upstream is not called. The format comes from the path suffix, then User-Agent rules, then Base64. Settings are the global snapshot plus the block's override. An invalid override renders with the global settings, and a render failure renders with built-in defaults, so a confirmed block is never bypassed. `HEAD` gets the same headers with no body. Rendered placeholders are kept in a bounded cache keyed by block id and version, settings version, format and client family; blocks without an override share one entry.
+    - **Allowed:** proxy with the conditional request headers (`If-None-Match`, `If-Modified-Since`, …) removed. The upstream then always returns a full body, so a refresh after an unblock replaces the placeholders and never gets a `304`.
+    - **Unknown** (storage unavailable): proxy when `FAIL_OPEN_ENABLED=true`, else return `503` with `Cache-Control: no-store` and `Retry-After: 30`; see the [outage policy](../configure/outage-policy.md). Outages are never cached.
+
+Block expiry is checked on every hit and cache TTL is capped to it. Time uses a monotonic clock for durations and UTC for expiry. The hot path logs no paths, queries, HWIDs or tokens; it only counts low-cardinality metrics.
 
 ## Consistency
 
-PostgreSQL is authoritative. A mutation commits (with its audit row) before it is acknowledged, then L1 and L2 are invalidated using per-key serialization and version fencing so a concurrent read cannot repopulate a stale value. If Valkey invalidation fails, L2 entries are bypassed until reconciled; an epoch namespace keeps decisions persisted before a restart from being trusted blindly. Single instance is the supported topology.
+PostgreSQL is authoritative. A mutation commits (with its audit row) before it is acknowledged, then L1 and L2 are invalidated using per-key serialization and version fencing so a concurrent read cannot repopulate a stale value. If Valkey invalidation fails, L2 entries are bypassed until reconciled; an epoch namespace keeps decisions persisted before a restart from being trusted blindly. The startup task re-reads the epoch and the settings every 30 s, which bounds the stale window after a missed update. Single instance is the supported topology.
 
 Response configuration is an atomically swapped snapshot (last valid kept, built-in defaults if none), so a config failure never lets a confirmed block through, and no database query happens per request for it.
 
 ## Proxy contract
 
-Method, path, query and relevant headers and body are preserved; hop-by-hop and Connection-nominated headers are stripped; redirects are not followed; the upstream URL is fixed configuration, never derived from the request; bodies are size-limited. Validators are handled so a `304` cannot keep stale nodes after block or unblock.
+Method, path, query and relevant headers and body are preserved; hop-by-hop and Connection-nominated headers are stripped; redirects are not followed; the upstream URL is fixed configuration, never derived from the request; bodies are size-limited. Upstream connection failures return `502`, timeouts `504`, oversized bodies `413`, all with `Cache-Control: no-store`.
 
 Architecture decisions are recorded in the [ADR index](../adr/index.md).

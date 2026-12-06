@@ -34,6 +34,10 @@ pub struct Readiness {
     pub settings_loaded: AtomicBool,
     /// The decision epoch was confirmed by PostgreSQL.
     pub epoch_authoritative: AtomicBool,
+    /// The subscription listener is bound and serving. Added by G12: `/readyz` on the management
+    /// listener reports proxy capability, which only the process that bound the subscription
+    /// port knows.
+    pub subscription_listening: AtomicBool,
 }
 
 impl Readiness {
