@@ -17,10 +17,11 @@ Status: TODO · RUNNING · DONE · BLOCKED. Owner = subagent model tier or coord
 | G10 | Deployment/TLS examples | G00 | sonnet | DONE | validate-deploy.sh: compose config + nginx -t both modes pass; image build NOT run yet; healthcheck depends on /healthz (G12) |
 | G11 | CI/docs site scaffolding | G00 | sonnet | DONE | actionlint clean; mkdocs build OK (non-strict until all pages exist); workflows not yet run on GitHub; cargo deny not yet run |
 | G12 | Integrate listeners/hot path | G03,G05,G06,G07,G08,G09 | opus | DONE | subscription_hot_path 17, startup_init 6, startup_ops 5; real-binary E2E: auto-migrate, block/allow, fail-closed 503, PG-down recovery, SIGTERM |
-| G13 | OpenAPI/export/TS | G12 | sonnet | TODO | |
-| G14 | E2E outage and benchmark | G10,G12 | sonnet | TODO | env blocker: Docker bridge/host networking hangs on the dev host; use `--network container:` |
-| G15 | Final docs/release validation | G11,G13,G14 | opus | TODO | |
+| G13 | OpenAPI/export/TS | G12 | sonnet | DONE | offline `openapi:export`; Redocly lint clean; openapi_contract 10 + openapi_errors 3; CI openapi job green |
+| G14 | E2E outage and benchmark | G10,G12 | sonnet | DONE | scripts/e2e.sh 89/89 (docker run in shared netns; compose not exercised); k6 results in bench/results/2026-12-06.md; image 187 MB |
+| G15 | Final docs/release validation | G11,G13,G14 | opus | RUNNING | |
 
 ## Known blockers
+- CI on GitHub: all 8 CI jobs green on dev (b7dea00).
 - Dev host: Docker published ports and container↔container bridge traffic hang. Workaround: shared network namespace (`docker run --network container:<pg>`).
 - Owner decisions: no license (all rights reserved, 2026-12-06); management API semantics confirmed (409 on stale If-Match, re-block replaces override, token-protected /api/v1/health, rate limiting in Nginx). Pending: stable release, production deploy.
