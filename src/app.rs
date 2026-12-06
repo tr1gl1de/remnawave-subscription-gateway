@@ -19,6 +19,14 @@ pub fn configure() -> ApplicationBuilder {
                 config.server.host = gw.bind_host.clone();
             }
             config.set(crate::services::gateway::LoadedConfig(loaded));
+            crate::openapi::configure(config);
+        })
+        .with_providers(|providers| {
+            providers.add(crate::openapi::provider());
+        })
+        .with_errors(|errors, _| {
+            // Framework errors under /api/v1 use the management error envelope.
+            errors.respond(crate::http::framework_errors::respond);
         })
         .with_middleware(|middleware, config| {
             // Production rejects Host values other than APP_URL's. Loopback probes (/healthz,
@@ -39,11 +47,19 @@ pub fn configure() -> ApplicationBuilder {
             }
             middleware.trust_hosts(hosts);
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
             routing
                 .api(crate::routes::api::routes)
                 .api_prefix("/api/v1")
                 .routes(crate::routes::ops::routes);
+            // The interactive docs are opt-in, never in production, and outside /api/v1.
+            let requested = config
+                .get::<crate::services::gateway::LoadedConfig>()
+                .and_then(|l| l.0.as_ref().ok())
+                .is_some_and(|gw| gw.openapi_ui_enabled);
+            if crate::openapi::ui_enabled(requested, config) {
+                routing.routes(crate::openapi::docs_routes);
+            }
         })
 }
 

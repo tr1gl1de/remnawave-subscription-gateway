@@ -7,6 +7,7 @@ pub mod console;
 pub mod domain;
 pub mod http;
 pub mod metrics;
+pub mod openapi;
 pub mod policy;
 pub mod proxy;
 pub mod render;
