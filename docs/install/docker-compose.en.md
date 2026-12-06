@@ -17,7 +17,7 @@ less install.sh
 sudo bash install.sh
 ```
 
-After the first release the script is served from `https://github.com/tr1gl1de/remnawave-subscription-gateway/releases/latest/download/install.sh` (it is listed in the release `SHA256SUMS`). It asks only for the management API domain; everything else is autodetected. Without prompts: `sudo bash install.sh --api-domain gateway-api.example.com --yes`.
+After the first release the script is served from `https://github.com/tr1gl1de/remnawave-subscription-gateway/releases/latest/download/install.sh` (it is listed in the release `SHA256SUMS`). It asks only for the management API domain; everything else is autodetected. Without prompts: `sudo bash install.sh --api-domain gateway-api.example.com --yes`. Output is in Russian or English (`--lang`) and colored on a terminal; `NO_COLOR` and `--no-color` turn colors off, and logs and pipes never get them.
 
 ### Options
 
@@ -35,6 +35,8 @@ After the first release the script is served from `https://github.com/tr1gl1de/r
 | `--email` | asked | Contact e-mail for certbot. An empty answer plus confirmation gives `--register-unsafely-without-email`. |
 | `--webroot PATH` | none | Issue with `certbot --webroot`; your Nginx must serve `/.well-known/acme-challenge/` from `PATH`. Without it `--standalone` is used when port 80 is free. |
 | `--staging` | off | Let's Encrypt staging CA (the certificate is not trusted). |
+| `--lang ru\|en` | asked at start | Output language. On a terminal the script first offers `1) Русский  2) English` (default from the locale, Enter accepts); without a terminal it silently uses the locale language. |
+| `--no-color` | off | Plain output. Colors appear only on a terminal and are disabled by `NO_COLOR` and `TERM=dumb`. |
 | `--yes` | off | No prompts: defaults, fails if the domain is missing. |
 
 ### What the script does
