@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Remnawave Subscription Gateway installer: prepares a Docker Compose stack, does NOT start it.
+# Remnawave Subscription Gateway installer: prepares a Docker Compose stack. It starts the stack and
+# switches the Remnawave Nginx to the gateway only after an explicit confirmation (or --switch-nginx).
 #
 #   curl -fsSLO https://github.com/tr1gl1de/remnawave-subscription-gateway/releases/latest/download/install.sh
 #   less install.sh        # read it before you run it
 #   sudo bash install.sh
 #
 # The only required input is the management API domain (asked if missing). Everything else is
-# autodetected. Certificates and the Remnawave Nginx config are only read, never changed.
+# autodetected. Certificates are only read. The Remnawave Nginx config (only the common
+# `upstream json` setup) is changed only after confirmation: backup first, nginx -t with automatic
+# restore, rollback with: sudo bash install.sh --rollback-nginx
 # Output is available in Russian and English (--lang ru|en); colors only on a terminal.
 # Upgrade of an existing installation: sudo bash install.sh --upgrade (never restarts anything).
 # Documentation: docs/install/docker-compose.md, docs/operate/upgrades.md
@@ -32,6 +35,11 @@ WEBROOT=""
 STAGING=0
 CERT_ISSUED=0
 UPGRADE=0
+SWITCH_NGINX=0
+NO_SWITCH_NGINX=0
+ROLLBACK_NGINX=0
+SWITCH_ONLY=0
+GW_STARTED=0
 
 TMP=""
 cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; return 0; }
@@ -43,11 +51,12 @@ declare -A M_en M_ru
 
 M_en[w_prefix]="WARNING: ";                      M_ru[w_prefix]="ВНИМАНИЕ: "
 M_en[e_prefix]="ERROR: ";                        M_ru[e_prefix]="ОШИБКА: "
-M_en[step_1]="1/5 Checking the environment";     M_ru[step_1]="1/5 Проверка окружения"
-M_en[step_2]="2/5 Downloading files";            M_ru[step_2]="2/5 Загрузка файлов"
-M_en[step_3]="3/5 Configuring";                  M_ru[step_3]="3/5 Настройка"
-M_en[step_4]="4/5 Certificate";                  M_ru[step_4]="4/5 Сертификат"
-M_en[step_5]="5/5 Done";                         M_ru[step_5]="5/5 Готово"
+M_en[step_1]="1/6 Checking the environment";     M_ru[step_1]="1/6 Проверка окружения"
+M_en[step_2]="2/6 Downloading files";            M_ru[step_2]="2/6 Загрузка файлов"
+M_en[step_3]="3/6 Configuring";                  M_ru[step_3]="3/6 Настройка"
+M_en[step_4]="4/6 Certificate";                  M_ru[step_4]="4/6 Сертификат"
+M_en[step_5]="5/6 Remnawave Nginx";              M_ru[step_5]="5/6 Nginx Remnawave"
+M_en[step_6]="6/6 Done";                         M_ru[step_6]="6/6 Готово"
 M_en[step_dry]="Dry run";                        M_ru[step_dry]="Пробный запуск"
 
 M_en[err_needs_value]="%s needs a value";        M_ru[err_needs_value]="для %s нужно значение"
@@ -173,8 +182,8 @@ M_en[warn_issue_skipped]="certificate issuance skipped"
 M_ru[warn_issue_skipped]="выпуск сертификата пропущен"
 M_en[warn_webroot_dir]="--webroot %s is not a directory; certificate issuance skipped"
 M_ru[warn_webroot_dir]="--webroot %s не является каталогом; выпуск сертификата пропущен"
-M_en[warn_port80]="TCP port 80 is busy (probably your Nginx). The script never stops or reconfigures Nginx. Options:"
-M_ru[warn_port80]="TCP-порт 80 занят (вероятно, вашим Nginx). Скрипт никогда не останавливает и не меняет Nginx. Варианты:"
+M_en[warn_port80]="TCP port 80 is busy (probably your Nginx). The script does not stop Nginx to issue a certificate. Options:"
+M_ru[warn_port80]="TCP-порт 80 занят (вероятно, вашим Nginx). Для выпуска сертификата скрипт Nginx не останавливает. Варианты:"
 M_en[warn_port80_a]="  1) rerun with --webroot PATH, where PATH is served by your Nginx for /.well-known/acme-challenge/"
 M_ru[warn_port80_a]="  1) запустите снова с --webroot PATH, где PATH отдаётся вашим Nginx по /.well-known/acme-challenge/"
 M_en[warn_port80_b]="  2) run certbot yourself (for example a DNS challenge or your Nginx plugin), then rerun this script"
@@ -208,13 +217,128 @@ M_en[ns_cert]="Get a certificate for %s (not issued by this script), then fix th
 M_ru[ns_cert]="Получите сертификат для %s (скрипт его не выпускал), затем исправьте пути CHANGE_ME в %s:"
 M_en[ns_wild]="(wildcard instead:"
 M_ru[ns_wild]="(вместо этого wildcard:"
-M_en[ns_nginx]="Configure Nginx yourself (this script never touches it). Reference server block with the certificate paths:"
-M_ru[ns_nginx]="Настройте Nginx сами (скрипт его не трогает). Эталонный серверный блок с путями сертификата:"
+M_en[ns_nginx]="Configure Nginx yourself (the script switches only the recognized upstream json setup). Reference server block with the certificate paths:"
+M_ru[ns_nginx]="Настройте Nginx сами (скрипт переключает только распознанный вариант upstream json). Эталонный серверный блок с путями сертификата:"
 M_en[ns_nginx_file]="%s   (steps: docs/install/docker-compose.md, section \"Switch the Remnawave Nginx\")"
 M_ru[ns_nginx_file]="%s   (шаги: docs/install/docker-compose.md, раздел «Переключите Nginx Remnawave на шлюз»)"
 M_en[ns_start]="Start the gateway and check it:"
 M_ru[ns_start]="Запустите шлюз и проверьте его:"
 M_en[ns_token]="Then create an API token:";      M_ru[ns_token]="Затем создайте токен API:"
+M_en[sum_head_up]="Installed into %s; the gateway is running and the Remnawave Nginx is switched to it."
+M_ru[sum_head_up]="Установлено в %s; шлюз запущен, Nginx Remnawave переключён на него."
+M_en[sum_head_started]="Installed into %s; the gateway was started, the Remnawave Nginx is not switched."
+M_ru[sum_head_started]="Установлено в %s; шлюз запущен, Nginx Remnawave не переключён."
+M_en[k_nginx]="  Nginx:         ";                M_ru[k_nginx]="  Nginx:         "
+M_en[v_ngx_switched]="switched to the gateway (rollback target: %s)"
+M_ru[v_ngx_switched]="переключён на шлюз (откат вернёт: %s)"
+M_en[v_ngx_prepared]="change prepared, not applied"
+M_ru[v_ngx_prepared]="изменения подготовлены, не применены"
+M_en[v_ngx_applied]="already switched to the gateway"
+M_ru[v_ngx_applied]="уже переключён на шлюз"
+M_en[v_ngx_manual]="not changed (switch it by hand)"
+M_ru[v_ngx_manual]="не изменён (переключите вручную)"
+M_en[ns_ngx_check]="Check a subscription through the gateway (expect 200):"
+M_ru[ns_ngx_check]="Проверьте подписку через шлюз (ожидается 200):"
+M_en[ns_ngx_rollback]="If something is wrong, roll Nginx back to the config from before the script:"
+M_ru[ns_ngx_rollback]="Если что-то не так, верните Nginx к конфигу до запуска скрипта:"
+M_en[ns_ngx_switch]="Switch the Remnawave Nginx to the gateway (backup, nginx -t, automatic restore on failure; review first: %s):"
+M_ru[ns_ngx_switch]="Переключите Nginx Remnawave на шлюз (резервная копия, nginx -t, автоматический возврат при ошибке; сначала посмотрите: %s):"
+M_en[ns_api_manual]="The management API server block was not added to Nginx automatically; add it by hand:"
+M_ru[ns_api_manual]="Блок server для API управления не добавлен в Nginx автоматически; добавьте его вручную:"
+
+M_en[err_conflict]="%s cannot be combined with %s"
+M_ru[err_conflict]="%s нельзя сочетать с %s"
+M_en[n_step_1]="1/3 Checking the installation";  M_ru[n_step_1]="1/3 Проверка установки"
+M_en[n_step_2]="2/3 Remnawave Nginx";            M_ru[n_step_2]="2/3 Nginx Remnawave"
+M_en[n_step_3]="3/3 Result";                     M_ru[n_step_3]="3/3 Итог"
+M_en[r_step]="Rollback of the Remnawave Nginx";  M_ru[r_step]="Откат Nginx Remnawave"
+M_en[choose_ngx]="Several Nginx configs found:"
+M_ru[choose_ngx]="Найдено несколько конфигов Nginx:"
+M_en[ok_ngx_found]="Remnawave Nginx config: %s (container %s, network mode %s)"
+M_ru[ok_ngx_found]="Конфиг Nginx Remnawave: %s (контейнер %s, сетевой режим %s)"
+M_en[ok_ngx_found_nc]="Remnawave Nginx config: %s (no running Nginx container mounts it)"
+M_ru[ok_ngx_found_nc]="Конфиг Nginx Remnawave: %s (ни один запущенный контейнер Nginx его не монтирует)"
+M_en[warn_ngx_none]="Remnawave Nginx config not found (no running container with nginx in its name mounts a /etc/nginx config); Nginx is left as is"
+M_ru[warn_ngx_none]="конфиг Nginx Remnawave не найден (ни один запущенный контейнер с nginx в имени не монтирует конфиг /etc/nginx); Nginx не изменён"
+M_en[warn_ngx_ambiguous]="several Nginx configs with upstream json found and there is no terminal to choose; Nginx is left as is"
+M_ru[warn_ngx_ambiguous]="найдено несколько конфигов Nginx с upstream json, а терминала для выбора нет; Nginx не изменён"
+M_en[warn_ngx_network]="Nginx container %s does not use the host network (network mode: %s): 127.0.0.1 upstreams would point into the container. Automatic switching is refused; Nginx is left as is"
+M_ru[warn_ngx_network]="контейнер Nginx %s не в сети хоста (сетевой режим: %s): upstream 127.0.0.1 указывал бы внутрь контейнера. Автоматическое переключение не выполняется; Nginx не изменён"
+M_en[warn_ngx_unrec]="the Remnawave Nginx config is not the recognized upstream json setup (%s); nothing was changed or written"
+M_ru[warn_ngx_unrec]="конфиг Nginx Remnawave не совпадает с распознаваемым вариантом upstream json (%s); ничего не изменено и не записано"
+M_en[ngx_docs]="Switch it by hand: docs/install/docker-compose.md#remnawave-nginx"
+M_ru[ngx_docs]="Переключите вручную: docs/install/docker-compose.md#remnawave-nginx"
+M_en[info_ngx_applied]="%s is already switched to the gateway (marker comments found); nothing changed"
+M_ru[info_ngx_applied]="%s уже переключён на шлюз (найдены комментарии-метки); ничего не изменено"
+M_en[warn_ngx_api_nocert]="no certificate for %s: the management API server block is not added to the Nginx config"
+M_ru[warn_ngx_api_nocert]="нет сертификата для %s: блок server API управления в конфиг Nginx не добавлен"
+M_en[warn_ngx_api_unmapped]="certificate %s is not visible inside the Nginx container %s (not under any of its mounts): the management API server block is not added"
+M_ru[warn_ngx_api_unmapped]="сертификат %s не виден внутри контейнера Nginx %s (не входит ни в одно его монтирование): блок server API управления не добавлен"
+M_en[warn_ngx_api_exists]="the Nginx config already has a server block for %s; the management API block is not added"
+M_ru[warn_ngx_api_exists]="в конфиге Nginx уже есть блок server для %s; блок API управления не добавлен"
+M_en[warn_ngx_api_nodomain]="no valid management API domain (MANAGEMENT_TRUSTED_HOSTS in .env): the API server block is not added"
+M_ru[warn_ngx_api_nodomain]="нет корректного домена API управления (MANAGEMENT_TRUSTED_HOSTS в .env): блок server API не добавлен"
+M_en[warn_ngx_api_nolisten]="the subscription server block has no listen line to copy: the API server block is not added"
+M_ru[warn_ngx_api_nolisten]="в блоке server подписок нет строки listen для копирования: блок server API не добавлен"
+M_en[ok_ngx_prepared]="Nginx change prepared (the original is unchanged): %s, diff: %s"
+M_ru[ok_ngx_prepared]="Изменения Nginx подготовлены (оригинал не изменён): %s, разница: %s"
+M_en[dry_ngx]="would prepare this change of %s and ask before applying it:"
+M_ru[dry_ngx]="было бы подготовлено такое изменение %s, с вопросом перед применением:"
+M_en[q_ngx_switch]="Switch the Remnawave Nginx to the gateway now? [y/N] "
+M_ru[q_ngx_switch]="Переключить Nginx Remnawave на шлюз сейчас? [y/N] "
+M_en[info_ngx_not_switched]="Nginx was not changed."
+M_ru[info_ngx_not_switched]="Nginx не изменён."
+M_en[warn_ngx_no_container]="no running Nginx container mounts %s, so it cannot be tested and reloaded; Nginx is left as is"
+M_ru[warn_ngx_no_container]="ни один запущенный контейнер Nginx не монтирует %s, проверить и перезагрузить его нельзя; Nginx не изменён"
+M_en[warn_ngx_not_ready]="the gateway is not ready (curl http://127.0.0.1:3021/readyz failed)"
+M_ru[warn_ngx_not_ready]="шлюз не готов (curl http://127.0.0.1:3021/readyz не прошёл)"
+M_en[q_ngx_start]="Start the gateway now (docker compose up -d)? [Y/n] "
+M_ru[q_ngx_start]="Запустить шлюз сейчас (docker compose up -d)? [Y/n] "
+M_en[info_ngx_wait]="Waiting up to %s s for the gateway to become ready..."
+M_ru[info_ngx_wait]="Жду готовности шлюза до %s с..."
+M_en[warn_ngx_up_failed]="docker compose up -d failed; Nginx is left as is"
+M_ru[warn_ngx_up_failed]="docker compose up -d завершился ошибкой; Nginx не изменён"
+M_en[warn_ngx_untouched]="the gateway is not ready; Nginx is left as is"
+M_ru[warn_ngx_untouched]="шлюз не готов; Nginx не изменён"
+M_en[ok_ngx_ready]="Gateway is ready";                M_ru[ok_ngx_ready]="Шлюз готов"
+M_en[warn_ngx_changed]="%s changed after the preparation; Nginx is left as is, run the script again"
+M_ru[warn_ngx_changed]="%s изменился после подготовки; Nginx не изменён, запустите скрипт снова"
+M_en[ok_ngx_backup]="Backup of the current config: %s"
+M_ru[ok_ngx_backup]="Резервная копия текущего конфига: %s"
+M_en[info_ngx_first]="An earlier backup is recorded; the rollback keeps restoring the first one (the config from before the script): %s"
+M_ru[info_ngx_first]="Уже записана более ранняя копия; откат по-прежнему вернёт первую (конфиг до запуска скрипта): %s"
+M_en[ok_ngx_written]="%s replaced in place (same file, owner and mode)"
+M_ru[ok_ngx_written]="%s заменён на месте (тот же файл, владелец и права)"
+M_en[err_ngx_backup]="could not make the backup %s; Nginx is left as is"
+M_ru[err_ngx_backup]="не удалось сделать резервную копию %s; Nginx не изменён"
+M_en[err_ngx_write]="could not write %s"
+M_ru[err_ngx_write]="не удалось записать %s"
+M_en[ok_ngx_test]="nginx -t passed";                  M_ru[ok_ngx_test]="nginx -t пройден"
+M_en[err_ngx_test]="nginx -t failed (output above); %s was restored from %s, Nginx was not reloaded"
+M_ru[err_ngx_test]="nginx -t не пройден (вывод выше); %s восстановлен из %s, Nginx не перезагружался"
+M_en[err_ngx_reload]="nginx -s reload failed (output above); %s was restored from %s"
+M_ru[err_ngx_reload]="nginx -s reload не выполнен (вывод выше); %s восстановлен из %s"
+M_en[ok_ngx_reloaded]="Nginx reloaded: subscriptions now go through the gateway"
+M_ru[ok_ngx_reloaded]="Nginx перезагружен: подписки идут через шлюз"
+M_en[err_rb_none]="no Nginx backup record %s: nothing to roll back (the script has not switched Nginx here)"
+M_ru[err_rb_none]="нет записи о резервной копии Nginx %s: откатывать нечего (скрипт здесь Nginx не переключал)"
+M_en[err_rb_missing]="file not found: %s";            M_ru[err_rb_missing]="файл не найден: %s"
+M_en[ok_rb_record]="Config %s, backup %s, container %s"
+M_ru[ok_rb_record]="Конфиг %s, резервная копия %s, контейнер %s"
+M_en[info_rb_same]="%s already equals the backup %s; nothing to roll back"
+M_ru[info_rb_same]="%s уже совпадает с резервной копией %s; откатывать нечего"
+M_en[q_rb]="Restore %s from %s? [y/N] "
+M_ru[q_rb]="Восстановить %s из %s? [y/N] "
+M_en[err_rb_yes]="without a terminal the rollback needs --yes"
+M_ru[err_rb_yes]="без терминала для отката нужен --yes"
+M_en[ok_rb_restored]="%s restored from %s (in place)"
+M_ru[ok_rb_restored]="%s восстановлен из %s (на месте)"
+M_en[err_rb_test]="nginx -t FAILED after the restore (output above): the backup itself is not valid for the current Nginx. The file stays restored, Nginx was NOT reloaded. Fix it and run: docker exec %s nginx -t"
+M_ru[err_rb_test]="nginx -t НЕ ПРОЙДЕН после восстановления (вывод выше): сама резервная копия не подходит текущему Nginx. Файл остаётся восстановленным, Nginx НЕ перезагружался. Исправьте и выполните: docker exec %s nginx -t"
+M_en[err_rb_reload]="nginx -s reload failed after the restore (output above); check: docker exec %s nginx -s reload"
+M_ru[err_rb_reload]="nginx -s reload не выполнен после восстановления (вывод выше); проверьте: docker exec %s nginx -s reload"
+M_en[ok_rb_done]="Nginx reloaded with the config from before the script. The gateway was not stopped."
+M_ru[ok_rb_done]="Nginx перезагружен с конфигом до запуска скрипта. Шлюз не останавливался."
 
 M_en[err_upgrade_conflict]="--upgrade cannot be combined with %s"
 M_ru[err_upgrade_conflict]="--upgrade нельзя сочетать с %s"
@@ -286,9 +410,9 @@ done
 
 # Colors only when the stream is a terminal, NO_COLOR is unset or empty, TERM is set and not dumb,
 # and --no-color is absent. Stdout and stderr are decided separately.
-O_B=""; O_C=""; O_G=""; O_M=""; O_0=""; E_B=""; E_Y=""; E_R=""; E_0=""
+O_B=""; O_C=""; O_G=""; O_R=""; O_M=""; O_0=""; E_B=""; E_Y=""; E_R=""; E_0=""
 if [ "$NO_COLOR_FLAG" -eq 0 ] && [ -z "${NO_COLOR:-}" ] && [ -n "${TERM:-}" ] && [ "${TERM:-}" != dumb ]; then
-  if [ -t 1 ]; then O_B=$'\033[1m'; O_C=$'\033[36m'; O_G=$'\033[32m'; O_M=$'\033[1;35m'; O_0=$'\033[0m'; fi
+  if [ -t 1 ]; then O_B=$'\033[1m'; O_C=$'\033[36m'; O_G=$'\033[32m'; O_R=$'\033[31m'; O_M=$'\033[1;35m'; O_0=$'\033[0m'; fi
   if [ -t 2 ]; then E_B=$'\033[1m'; E_Y=$'\033[33m'; E_R=$'\033[1;31m'; E_0=$'\033[0m'; fi
 fi
 
@@ -328,8 +452,11 @@ usage() {
     cat <<'USAGE'
 Использование: sudo bash install.sh [параметры]
                sudo bash install.sh --upgrade [--version X.Y.Z] [--channel release|dev] [--dir PATH]
+               sudo bash install.sh --switch-nginx [--dir PATH]
+               sudo bash install.sh --rollback-nginx [--dir PATH]
 
-Устанавливает шлюз как Docker Compose-стек. Не запускает его.
+Устанавливает шлюз как Docker Compose-стек. Запускает его и переключает Nginx Remnawave только
+после явного подтверждения.
 Без параметров скрипт спрашивает домен API управления, остальное определяет сам.
 
   --api-domain DOMAIN   домен API управления (спрашивается, если не указан)
@@ -355,14 +482,24 @@ usage() {
                         ключи; ничего не запускает и не перезапускает. Домен не спрашивается. Канал dev только
                         явно (--channel dev), автоматического перехода на dev нет. Если образ уже целевой, ничего
                         не меняется (кроме --force). Несовместим с --api-domain, --issue-cert, --fail-closed
+  --switch-nginx        переключить Nginx Remnawave на шлюз (только вариант upstream json): без терминала
+                        только с этим флагом; в существующей установке без --api-domain выполняет только
+                        этот шаг. Сначала резервная копия, затем замена конфига, nginx -t (при ошибке оригинал
+                        возвращается), перезагрузка Nginx
+  --no-switch-nginx     не спрашивать о переключении Nginx (изменения только подготавливаются)
+  --rollback-nginx      вернуть конфиг Nginx Remnawave, который был до первого переключения скриптом
+                        (без терминала только с --yes); шлюз не останавливается
   --help                этот текст
 USAGE
   else
     cat <<'USAGE'
 Usage: sudo bash install.sh [options]
        sudo bash install.sh --upgrade [--version X.Y.Z] [--channel release|dev] [--dir PATH]
+       sudo bash install.sh --switch-nginx [--dir PATH]
+       sudo bash install.sh --rollback-nginx [--dir PATH]
 
-Installs the gateway as a Docker Compose stack. Does not start it.
+Installs the gateway as a Docker Compose stack. Starts it and switches the Remnawave Nginx only
+after an explicit confirmation.
 With no options the script asks for the management API domain and detects the rest.
 
   --api-domain DOMAIN   management API domain (asked if missing)
@@ -388,6 +525,13 @@ With no options the script asks for the management API domain and detects the re
                         starts or restarts anything. Does not ask for the domain. The dev channel only with an
                         explicit --channel dev (no automatic fallback). If the image is already the target,
                         nothing changes (unless --force). Cannot be combined with --api-domain, --issue-cert, --fail-closed
+  --switch-nginx        switch the Remnawave Nginx to the gateway (only the upstream json setup): required
+                        without a terminal; on an existing installation without --api-domain runs only this
+                        step. Backup first, then the config is replaced, nginx -t (the original is restored
+                        on failure), Nginx reload
+  --no-switch-nginx     do not ask about switching Nginx (the change is only prepared)
+  --rollback-nginx      restore the Remnawave Nginx config from before the first switch by this script
+                        (needs --yes without a terminal); the gateway is not stopped
   --help                this text
 USAGE
   fi
@@ -417,6 +561,9 @@ while [ $# -gt 0 ]; do
     --webroot) WEBROOT="$val" ;;
     --staging) STAGING=1 ;;
     --upgrade) UPGRADE=1 ;;
+    --switch-nginx) SWITCH_NGINX=1 ;;
+    --no-switch-nginx) NO_SWITCH_NGINX=1 ;;
+    --rollback-nginx) ROLLBACK_NGINX=1 ;;
     --lang|--no-color) ;;   # handled before the loop
     --yes|-y) YES=1 ;;
     --help|-h) usage; exit 0 ;;
@@ -453,6 +600,22 @@ if [ "$UPGRADE" -eq 1 ]; then
   [ -z "$API_DOMAIN" ] || die err_upgrade_conflict --api-domain
   [ "$ISSUE_CERT" -eq 0 ] || die err_upgrade_conflict --issue-cert
   [ "$FAIL_CLOSED" -eq 0 ] || die err_upgrade_conflict --fail-closed
+  [ "$SWITCH_NGINX" -eq 0 ] || die err_upgrade_conflict --switch-nginx
+  [ "$ROLLBACK_NGINX" -eq 0 ] || die err_upgrade_conflict --rollback-nginx
+fi
+[ "$SWITCH_NGINX" -eq 0 ] || [ "$NO_SWITCH_NGINX" -eq 0 ] || die err_conflict --switch-nginx --no-switch-nginx
+if [ "$ROLLBACK_NGINX" -eq 1 ]; then
+  [ "$SWITCH_NGINX" -eq 0 ] || die err_conflict --rollback-nginx --switch-nginx
+  [ "$NO_SWITCH_NGINX" -eq 0 ] || die err_conflict --rollback-nginx --no-switch-nginx
+  [ "$ISSUE_CERT" -eq 0 ] || die err_conflict --rollback-nginx --issue-cert
+  [ -z "$API_DOMAIN" ] || die err_conflict --rollback-nginx --api-domain
+fi
+# --switch-nginx without --api-domain on an existing installation: only the Nginx step.
+if [ "$SWITCH_NGINX" -eq 1 ] && [ -z "$API_DOMAIN" ] && [ "$FORCE" -eq 0 ] && [ -f "$DIR/docker-compose.yml" ] && [ -f "$DIR/.env" ]; then
+  SWITCH_ONLY=1
+fi
+if [ "$ROLLBACK_NGINX" -eq 1 ] || [ "$SWITCH_ONLY" -eq 1 ]; then
+  command -v docker >/dev/null 2>&1 || die err_tool docker
 fi
 
 # -------------------------------------------------------------- download helpers
@@ -498,6 +661,594 @@ set_env() { # file key value: value goes through the environment, never through 
     END { if (!d) print k "=" v }' "$f" >"$t"
   mv "$t" "$f"
 }
+
+# ------------------------------------------------------------- shared helpers
+if [ -z "$REMNAWAVE_DIR" ] && [ -f /opt/remnawave/.env ]; then REMNAWAVE_DIR=/opt/remnawave; fi
+
+# choose KEY [args...] -- item...: sets CHOICE to the 1-based index; Enter or non-interactive picks 1.
+CHOICE=1
+choose() {
+  local title=() i n ans
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do title+=("$1"); shift; done
+  shift
+  CHOICE=1
+  [ "$INTERACTIVE" -eq 1 ] || return 0
+  printf '%s%s%s\n' "$E_B" "$(msg "${title[@]}")" "$E_0" >&2
+  i=1; for n in "$@"; do printf '  %d) %s\n' "$i" "$n" >&2; i=$((i + 1)); done
+  prompt p_choose
+  read -r ans || ans=""
+  if [[ "$ans" =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le "$#" ]; then CHOICE="$ans"; fi
+  return 0
+}
+
+# ask KEY default(y|n) [args...]: returns 0 for yes. Non-interactive: the default.
+# Yes: y/yes/д/да, no: n/no/н/нет, in any letter case; anything else gives the default.
+ask() {
+  local key="$1" def="$2" ans; shift 2
+  [ "$INTERACTIVE" -eq 1 ] || { [ "$def" = y ]; return; }
+  prompt "$key" "$@"
+  read -r ans || ans=""
+  case "${ans,,}" in
+    y|yes|д|да|Д|ДА|Да) return 0 ;;
+    n|no|н|нет|Н|НЕТ|Нет) return 1 ;;
+    *) [ "$def" = y ] ;;
+  esac
+}
+
+# ------------------------------------------------- certificate discovery (read-only)
+host_matches() { # host san  (RFC 6125: wildcard only as the whole left-most label, one label)
+  local host="$1" san="${2,,}" suffix label
+  [ "$host" = "$san" ] && return 0
+  [[ "$san" == \*.* ]] || return 1
+  suffix="${san#\*}"                      # .example.com
+  [[ "${suffix#.}" == *.* ]] || return 1  # refuse *.tld
+  [[ "$host" == *"$suffix" ]] || return 1
+  label="${host%"$suffix"}"
+  [ -n "$label" ] && [[ "$label" != *.* ]]
+}
+
+CANDS=()   # name SEP sans SEP epoch SEP cert SEP key
+declare -A SEEN=()
+
+add_cand() { # name sans epoch cert key
+  local real
+  real="$(readlink -f "$4" 2>/dev/null || printf '%s' "$4")"
+  [ -z "${SEEN[$real]:-}" ] || return 0
+  SEEN[$real]=1
+  CANDS+=("$1$SEP$2$SEP$3$SEP$4$SEP$5")
+}
+
+CERT_NAME=""; CERT_SANS=""; CERT_EXPIRY=""; CERT_PATH=""; KEY_PATH=""
+
+discover_certs() {
+  local now name sans expiry cert key epoch scan_globs f out end c s n labels=() safe_path
+  now="$(date +%s)"
+  if command -v certbot >/dev/null 2>&1; then
+    while IFS=$'\t' read -r name sans expiry cert key; do
+      [ -n "$cert" ] || continue
+      case "$expiry" in *EXPIRED*) continue ;; esac
+      epoch="$(date -d "${expiry%% (*}" +%s 2>/dev/null || echo 0)"
+      add_cand "$name" "$sans" "$epoch" "$cert" "$key"
+    done < <(certbot certificates 2>/dev/null | awk '
+      /Certificate Name:/ { n=$0; sub(/.*Certificate Name: */,"",n) }
+      /Domains:/ { d=$0; sub(/.*Domains: */,"",d) }
+      /Expiry Date:/ { e=$0; sub(/.*Expiry Date: */,"",e) }
+      /Certificate Path:/ { c=$0; sub(/.*Certificate Path: */,"",c) }
+      /Private Key Path:/ { k=$0; sub(/.*Private Key Path: */,"",k); printf "%s\t%s\t%s\t%s\t%s\n", n, d, e, c, k }
+    ' || true)
+  fi
+
+  scan_globs="${GATEWAY_INSTALL_CERT_GLOBS:-/etc/letsencrypt/live/*/fullchain.pem}"
+  if [ -z "${GATEWAY_INSTALL_CERT_GLOBS:-}" ] && [ -n "$REMNAWAVE_DIR" ]; then
+    scan_globs="$scan_globs $REMNAWAVE_DIR/*/fullchain.pem $REMNAWAVE_DIR/certs/*/fullchain.pem $REMNAWAVE_DIR/ssl/*/fullchain.pem"
+  fi
+  # Unquoted on purpose: the globs must expand.
+  # shellcheck disable=SC2086
+  for f in $scan_globs; do
+    [ -r "$f" ] || continue
+    key="$(dirname "$f")/privkey.pem"
+    [ -e "$key" ] || continue
+    out="$(openssl x509 -in "$f" -noout -ext subjectAltName -enddate 2>/dev/null)" || continue
+    sans="$(printf '%s\n' "$out" | grep -o 'DNS:[^, ]*' | sed 's/^DNS://' | tr '\n' ' ' | sed 's/ $//' || true)"
+    end="$(printf '%s\n' "$out" | sed -n 's/^notAfter=//p')"
+    epoch="$(date -d "$end" +%s 2>/dev/null || echo 0)"
+    [ -n "$sans" ] || continue
+    add_cand "$(basename "$(dirname "$f")")" "$sans" "$epoch" "$f" "$key"
+  done
+
+  MATCHES=()
+  for c in "${CANDS[@]}"; do
+    IFS="$SEP" read -r _n sans epoch _c _k <<<"$c"
+    [ "$epoch" -gt "$now" ] || continue
+    for s in $sans; do
+      if host_matches "$API_DOMAIN" "$s"; then MATCHES+=("$c"); break; fi
+    done
+  done
+
+  if [ "${#MATCHES[@]}" -gt 0 ]; then
+    mapfile -t MATCHES < <(printf '%s\n' "${MATCHES[@]}" | sort -t "$SEP" -k3,3nr)
+    for c in "${MATCHES[@]}"; do
+      IFS="$SEP" read -r n sans epoch _c _k <<<"$c"
+      labels+=("$(msg cert_label "$n" "$sans" "$(date -u -d "@$epoch" +%Y-%m-%d)")")
+    done
+    if [ "${#MATCHES[@]}" -gt 1 ]; then
+      choose choose_cert "$API_DOMAIN" -- "${labels[@]}"
+    else
+      CHOICE=1
+    fi
+    IFS="$SEP" read -r CERT_NAME CERT_SANS epoch CERT_PATH KEY_PATH <<<"${MATCHES[$((CHOICE - 1))]}"
+    CERT_EXPIRY="$(date -u -d "@$epoch" +%Y-%m-%d)"
+    safe_path='^/[A-Za-z0-9._/+@-]+$'
+    if ! [[ "$CERT_PATH" =~ $safe_path && "$KEY_PATH" =~ $safe_path ]]; then
+      warn warn_cert_paths
+      CERT_NAME=""; CERT_PATH=""; KEY_PATH=""
+    fi
+  fi
+  return 0
+}
+
+cert_summary() {
+  if [ -n "$CERT_NAME" ]; then
+    msg cs_found "$CERT_NAME" "$CERT_SANS" "$CERT_EXPIRY" "$CERT_PATH"
+    if [ "$CERT_ISSUED" -eq 1 ]; then msg cs_issued; fi
+  else
+    msg cs_none
+  fi
+}
+
+# --------------------------------------------- Remnawave Nginx (the `upstream json` variant)
+# Only one structure is automated: `upstream json { server 127.0.0.1:3010; }` and a subscription
+# server whose `location /` has `proxy_pass http://json;`. Anything else is left alone.
+# The original is read-only until the user confirms; then: backup first, in-place write (same
+# inode, a bind-mounted single file breaks on rename), nginx -t, automatic restore on failure.
+GW_MARK="# remnawave-subscription-gateway:"
+NGX_FILE=""; NGX_CONTAINER=""; NGX_NETMODE=""; NGX_MOUNTS=""
+NGX_STATE=""        # none ambiguous network unrecognized applied prepared switched
+NGX_REASON=""; NGX_SUB_DOMAIN=""; NGX_API=""; NGX_BACKUP=""
+NGX_PREP="$DIR/nginx/remnawave-nginx.conf.gateway"
+NGX_DIFF="$DIR/nginx/remnawave-nginx.diff"
+NGX_RECORD="$DIR/.nginx-backup"
+READY_WAIT="${GATEWAY_INSTALL_READY_WAIT:-60}"
+
+read -r -d '' NGX_AWK <<'AWK' || true
+function bare(s) { gsub(/"[^"]*"/, "", s); gsub(/'[^']*'/, "", s); sub(/#.*/, "", s); return s }
+function ind(s) { match(s, /^[ \t]*/); return substr(s, 1, RLENGTH) }
+function arg(s) { sub(/^[ \t]*[a-z_0-9]+[ \t]+/, "", s); sub(/;[ \t]*$/, "", s); gsub(/["']/, "", s); return s }
+function fail(why) { print why > "/dev/stderr"; exit 2 }
+function ups(pi) {
+  if (FO) print pi MARK " the gateway first, Subscription Page as backup (fail-open)"
+  else print pi MARK " the gateway only, no fallback to Subscription Page (fail-closed)"
+  print pi "server 127.0.0.1:3020 max_fails=1 fail_timeout=5s;"
+  if (FO) print pi "server 127.0.0.1:3010 backup;"
+  print pi "keepalive 32;"
+}
+function loc(pi) {
+  print pi MARK " gateway responses reach the client unchanged (no error_page @redirect)"
+  print pi "proxy_connect_timeout 1s;"
+  print pi "proxy_read_timeout 15s;"
+  if (FO) { print pi "proxy_next_upstream error timeout;"; print pi "proxy_next_upstream_tries 2;" }
+  else print pi "proxy_next_upstream off;"
+  print pi "proxy_intercept_errors off;"
+}
+function add(s) { B[++nb] = s }
+{ L[++n] = $0 }
+END {
+  FO = ENVIRON["GW_FAILOPEN"] == "1"; API = ENVIRON["GW_API"]; CERT = ENVIRON["GW_CERT"]; KEY = ENVIRON["GW_KEY"]
+  MARK = ENVIRON["GW_MARK"]; META = ENVIRON["GW_META"]
+  depth = 0
+  for (i = 1; i <= n; i++) {
+    D[i] = depth; b = bare(L[i]); t = b; o = gsub(/\{/, "", t); t = b; c = gsub(/\}/, "", t)
+    depth += o - c; A[i] = depth
+    if (depth < 0) fail("unbalanced braces")
+  }
+  if (depth != 0) fail("unbalanced braces")
+
+  nu = 0
+  for (i = 1; i <= n; i++) if (bare(L[i]) ~ /^[ \t]*upstream[ \t]+json[ \t]*\{/) { nu++; u = i }
+  if (nu != 1) fail("upstream json found " nu " times, expected 1")
+  if (D[u] != 0) fail("upstream json is not at the top level")
+  if (L[u] ~ /^[ \t]*upstream[ \t]+json[ \t]*\{[ \t]*server[ \t]+127\.0\.0\.1:3010;[ \t]*\}[ \t]*$/) { uf = 1; unit = "    " }
+  else if (L[u] ~ /^[ \t]*upstream[ \t]+json[ \t]*\{[ \t]*$/ && L[u + 1] ~ /^[ \t]*server[ \t]+127\.0\.0\.1:3010;[ \t]*$/ && L[u + 2] ~ /^[ \t]*\}[ \t]*$/) { uf = 2; unit = ind(L[u + 1]) }
+  else fail("upstream json is not exactly { server 127.0.0.1:3010; }")
+  if (unit == "") unit = "    "
+
+  np = 0; nj = 0
+  for (i = 1; i <= n; i++) {
+    if (bare(L[i]) ~ /http:\/\/json([^A-Za-z0-9_.-]|$)/) nj++
+    if (L[i] ~ /^[ \t]*proxy_pass[ \t]+http:\/\/json;[ \t]*$/) { np++; p = i }
+  }
+  if (np != 1 || nj != 1) fail("proxy_pass http://json found " nj " times, expected 1")
+  for (j = p - 1; j >= 1 && D[j] >= D[p]; j--) ;
+  if (j < 1 || D[j] != 1 || L[j] !~ /^[ \t]*location[ \t]+\/[ \t]*\{[ \t]*$/) fail("proxy_pass http://json is not directly in a location / of a top-level server")
+  for (k = j + 1; k <= n && A[k] >= D[p]; k++) ;
+  if (bare(L[k]) !~ /^[ \t]*\}[ \t]*$/) fail("location / does not end on its own line")
+  for (s = j - 1; s >= 1 && D[s] >= D[j]; s--) ;
+  if (s < 1 || D[s] != 0 || L[s] !~ /^[ \t]*server[ \t]*\{[ \t]*$/) fail("location / is not in a top-level server block")
+  for (e = s + 1; e <= n && A[e] >= 1; e++) ;
+
+  nr = 0; ni = 0; nia = 0; ne = 0; nx = 0
+  for (i = j + 1; i < k; i++) {
+    if (A[i] > D[p] || D[i] > D[p]) fail("nested block inside location /")
+    if (L[i] ~ /^[ \t]*proxy_read_timeout[ \t]+[^ \t;]+;[ \t]*$/) { nr++; r = i }
+    if (L[i] ~ /^[ \t]*proxy_intercept_errors[ \t]+on;[ \t]*$/) { ni++; ie = i }
+    if (L[i] ~ /^[ \t]*proxy_intercept_errors[ \t;]/) nia++
+    if (L[i] ~ /^[ \t]*error_page[ \t][^;]*@redirect;[ \t]*$/) { ne++; ep = i }
+    if (L[i] ~ /^[ \t]*proxy_(connect_timeout|next_upstream|next_upstream_tries|next_upstream_timeout)[ \t;]/) nx++
+  }
+  if (nr != 1) fail("proxy_read_timeout in location / found " nr " times, expected 1")
+  if (ni != 1 || nia != 1) fail("proxy_intercept_errors on in location / found " nia " times, expected 1")
+  if (ne != 1) fail("error_page ... @redirect in location / found " ne " times, expected 1")
+  if (nx != 0) fail("location / already sets proxy_connect_timeout or proxy_next_upstream")
+
+  nl = 0; nc = 0; nk = 0; ns = 0; h2 = ""; sub_dom = ""
+  for (i = s + 1; i < e; i++) {
+    if (D[i] != 1) continue
+    if (L[i] ~ /^[ \t]*server_name[ \t]/ && sub_dom == "") { sub_dom = arg(L[i]); sub(/[ \t].*/, "", sub_dom) }
+    if (L[i] ~ /^[ \t]*listen[ \t]/) LS[++nl] = L[i]
+    if (L[i] ~ /^[ \t]*http2[ \t]/) h2 = L[i]
+    if (L[i] ~ /^[ \t]*ssl_certificate[ \t]/) { nc++; sc = arg(L[i]) }
+    if (L[i] ~ /^[ \t]*ssl_certificate_key[ \t]/) { nk++; sk = arg(L[i]) }
+    if (L[i] ~ /^[ \t]*ssl_(certificate|certificate_key|trusted_certificate)[ \t]/) SL[++ns] = L[i]
+  }
+
+  api = "nodomain"
+  if (API != "") {
+    api = "added"
+    for (i = 1; i <= n; i++) {
+      if (L[i] !~ /^[ \t]*server_name[ \t]/) continue
+      t = arg(L[i]); m = split(t, W, /[ \t]+/)
+      for (w = 1; w <= m; w++) if (W[w] == API) api = "exists"
+    }
+    if (api == "added" && CERT == "") api = "nocert"
+    if (api == "added" && nl == 0) api = "nolisten"
+  }
+  reuse = (nc == 1 && nk == 1 && sc == CERT && sk == KEY)
+  ins = 0
+  if (api == "added") {
+    for (i = 1; i <= n && !ins; i++) {
+      if (D[i] != 1 || bare(L[i]) !~ /^[ \t]*listen[ \t][^;]*default_server/) continue
+      for (q = i - 1; q >= 1 && D[q] >= 1; q--) ;
+      if (q >= 1 && L[q] ~ /^[ \t]*server[ \t]*\{[ \t]*$/) ins = q
+    }
+    add(MARK " management API, only /api/v1/ to 127.0.0.1:3021")
+    add("server {")
+    add(unit "server_name " API ";")
+    for (i = 1; i <= nl; i++) { t = LS[i]; gsub(/[ \t]+default_server/, "", t); add(t) }
+    if (h2 != "") add(h2)
+    add("")
+    if (reuse) for (i = 1; i <= ns; i++) add(SL[i])
+    else { add(unit "ssl_certificate \"" CERT "\";"); add(unit "ssl_certificate_key \"" KEY "\";") }
+    add("")
+    add(unit "client_max_body_size 256k;")
+    add("")
+    add(unit "location /api/v1/ {")
+    add(unit unit "proxy_pass http://127.0.0.1:3021;")
+    add(unit unit "proxy_http_version 1.1;")
+    add(unit unit "proxy_set_header Host $host;")
+    add(unit unit "proxy_set_header Connection \"\";")
+    add(unit unit "proxy_set_header X-Real-IP $remote_addr;")
+    add(unit unit "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;")
+    add(unit unit "proxy_set_header X-Forwarded-Proto $scheme;")
+    add(unit unit "proxy_connect_timeout 2s;")
+    add(unit unit "proxy_read_timeout 10s;")
+    add(unit unit "proxy_intercept_errors off;")
+    add(unit unit "proxy_next_upstream off;")
+    add(unit "}")
+    add("")
+    add(unit "location / {")
+    add(unit unit "return 404;")
+    add(unit "}")
+    add("}")
+  }
+
+  for (i = 1; i <= n; i++) {
+    if (ins && i == ins) { for (q = 1; q <= nb; q++) print B[q]; print "" }
+    if (i == u && uf == 1) { pi = ind(L[i]); print pi "upstream json {"; ups(pi unit); print pi "}"; continue }
+    if (uf == 2 && i == u + 1) { ups(ind(L[i])); continue }
+    if (i == ie || i == ep) continue
+    if (i == r) { loc(ind(L[i])); continue }
+    print L[i]
+  }
+  if (api == "added" && !ins) { print ""; for (q = 1; q <= nb; q++) print B[q] }
+  print "SUB_DOMAIN=" sub_dom > META
+  print "API=" api > META
+}
+AWK
+
+ngx_mounts() { # container -> "source<TAB>destination" lines
+  docker inspect --format '{{range .Mounts}}{{.Source}}{{"\t"}}{{.Destination}}{{"\n"}}{{end}}' "$1" 2>/dev/null || true
+}
+
+to_container() { # host path -> the same file inside the Nginx container (empty when not mounted)
+  local p="$1" src dst cand best="" len=-1
+  while IFS=$'\t' read -r src dst; do
+    [ -n "$src" ] && [ -n "$dst" ] || continue
+    if [ "$p" = "$src" ]; then cand="$dst"
+    elif [[ "$p" == "${src%/}/"* ]]; then cand="${dst%/}/${p#"${src%/}/"}"
+    else continue; fi
+    if [ "${#src}" -gt "$len" ]; then best="$cand"; len="${#src}"; fi
+  done <<<"$NGX_MOUNTS"
+  printf '%s' "$best"
+}
+
+map_path() { # host path -> container path: as given, then with the directory resolved
+  local m
+  m="$(to_container "$1")"
+  if [ -z "$m" ]; then m="$(to_container "$(readlink -f "$(dirname "$1")" 2>/dev/null)/$(basename "$1")")"; fi
+  printf '%s' "$m"
+}
+
+find_nginx() { # sets NGX_FILE, NGX_CONTAINER, NGX_NETMODE, NGX_MOUNTS or NGX_STATE
+  local names=() cands=() picks=() labels=() c x src dst
+  mapfile -t names < <(docker ps --format '{{.Names}}' 2>/dev/null | grep -i nginx || true)
+  for c in "${names[@]}"; do
+    [[ "$c" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
+    while IFS=$'\t' read -r src dst; do
+      case "$dst" in /etc/nginx/nginx.conf|/etc/nginx/conf.d/*.conf) ;; *) continue ;; esac
+      [ -f "$src" ] && cands+=("$c$SEP$src")
+    done < <(ngx_mounts "$c")
+  done
+  for x in "${cands[@]}"; do
+    if grep -Eq '^[[:space:]]*upstream[[:space:]]+json[[:space:]]*[{]' "${x#*"$SEP"}" 2>/dev/null; then picks+=("$x"); fi
+  done
+  [ "${#picks[@]}" -gt 0 ] || picks=("${cands[@]}")
+  if [ "${#picks[@]}" -gt 1 ]; then
+    [ "$INTERACTIVE" -eq 1 ] || { NGX_STATE=ambiguous; return 0; }
+    for x in "${picks[@]}"; do labels+=("${x#*"$SEP"} (${x%%"$SEP"*})"); done
+    choose choose_ngx -- "${labels[@]}"
+    x="${picks[$((CHOICE - 1))]}"
+  elif [ "${#picks[@]}" -eq 1 ]; then
+    x="${picks[0]}"
+  else
+    # Fallback: <remnawave-dir>/nginx.conf, usable only if exactly one Nginx container mounts it.
+    if [ -z "$REMNAWAVE_DIR" ] || [ ! -f "$REMNAWAVE_DIR/nginx.conf" ]; then NGX_STATE=none; return 0; fi
+    NGX_FILE="$REMNAWAVE_DIR/nginx.conf"
+    for c in "${names[@]}"; do
+      NGX_MOUNTS="$(ngx_mounts "$c")"
+      if [ -n "$(map_path "$NGX_FILE")" ]; then
+        if [ -n "$NGX_CONTAINER" ]; then NGX_CONTAINER=""; break; fi
+        NGX_CONTAINER="$c"
+      fi
+    done
+    [ -n "$NGX_CONTAINER" ] || NGX_MOUNTS=""
+    if [ -n "$NGX_CONTAINER" ]; then NGX_MOUNTS="$(ngx_mounts "$NGX_CONTAINER")"; fi
+  fi
+  if [ -z "$NGX_FILE" ]; then
+    NGX_CONTAINER="${x%%"$SEP"*}"; NGX_FILE="${x#*"$SEP"}"
+    NGX_MOUNTS="$(ngx_mounts "$NGX_CONTAINER")"
+  fi
+  if [ -n "$NGX_CONTAINER" ]; then
+    NGX_NETMODE="$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$NGX_CONTAINER" 2>/dev/null || true)"
+    ok ok_ngx_found "$(hb "$NGX_FILE")" "$(hb "$NGX_CONTAINER")" "$(hb "${NGX_NETMODE:-?}")"
+    if [ "$NGX_NETMODE" != host ]; then NGX_STATE=network; fi
+  else
+    ok ok_ngx_found_nc "$(hb "$NGX_FILE")"
+  fi
+  return 0
+}
+
+ngx_failopen() { # 1 unless FAIL_OPEN_ENABLED=false (from .env, or --fail-closed before .env exists)
+  local v
+  if [ -f "$DIR/.env" ]; then v="$(env_get "$DIR/.env" FAIL_OPEN_ENABLED)"
+  elif [ "$FAIL_CLOSED" -eq 1 ]; then v=false; else v=true; fi
+  if [ "$v" = false ]; then echo 0; else echo 1; fi
+}
+
+# ngx_prepare DEST-DIR: transformed file and diff into DEST-DIR; the original is only read.
+ngx_prepare() {
+  local dest="$1" ccert="" ckey="" err rc safe='^/[A-Za-z0-9._/+@-]+$'
+  [ -r "$NGX_FILE" ] || { NGX_STATE=none; return 1; }
+  if grep -qF "$GW_MARK" "$NGX_FILE"; then NGX_STATE=applied; return 1; fi
+  command -v diff >/dev/null 2>&1 || { NGX_STATE=unrecognized; NGX_REASON="diff not found"; return 1; }
+  cp "$NGX_FILE" "$TMP/ngx.orig"
+  if [ -n "$API_DOMAIN" ] && [ -n "$CERT_PATH" ] && [ -n "$KEY_PATH" ]; then
+    ccert="$(map_path "$CERT_PATH")"; ckey="$(map_path "$KEY_PATH")"
+    if [ -z "$ccert" ] || [ -z "$ckey" ] || ! [[ "$ccert" =~ $safe && "$ckey" =~ $safe ]]; then
+      warn warn_ngx_api_unmapped "$CERT_PATH" "${NGX_CONTAINER:-nginx}"
+      ccert=""; ckey=""
+    fi
+  fi
+  rc=0
+  err="$(GW_FAILOPEN="$(ngx_failopen)" GW_API="$API_DOMAIN" GW_CERT="$ccert" GW_KEY="$ckey" GW_MARK="$GW_MARK" \
+    GW_META="$TMP/ngx.meta" awk "$NGX_AWK" "$TMP/ngx.orig" 2>&1 >"$TMP/ngx.new")" || rc=$?
+  if [ "$rc" -ne 0 ]; then NGX_STATE=unrecognized; NGX_REASON="${err:-awk failed}"; return 1; fi
+  NGX_SUB_DOMAIN="$(env_get "$TMP/ngx.meta" SUB_DOMAIN)"
+  NGX_API="$(env_get "$TMP/ngx.meta" API)"
+  case "$NGX_API" in
+    nodomain) warn warn_ngx_api_nodomain ;;
+    exists) warn warn_ngx_api_exists "$API_DOMAIN" ;;
+    nocert) [ -n "$CERT_PATH" ] || warn warn_ngx_api_nocert "$API_DOMAIN" ;;
+    nolisten) warn warn_ngx_api_nolisten ;;
+  esac
+  # Called from `||` contexts where errexit is off: every write is checked explicitly.
+  { mkdir -p "$dest" && cp "$TMP/ngx.new" "$dest/remnawave-nginx.conf.gateway"; } || die err_ngx_write "$dest"
+  diff -u --label "$NGX_FILE" --label "$NGX_FILE (gateway)" "$TMP/ngx.orig" "$TMP/ngx.new" >"$dest/remnawave-nginx.diff"
+  [ $? -le 1 ] || die err_ngx_write "$dest"
+  chmod 600 "$dest/remnawave-nginx.conf.gateway" "$dest/remnawave-nginx.diff" || die err_ngx_write "$dest"
+  NGX_STATE=prepared
+  return 0
+}
+
+show_diff() { # colored on a terminal
+  local l
+  while IFS= read -r l; do
+    case "$l" in
+      ---*|+++*) printf '%s%s%s\n' "$O_B" "$l" "$O_0" ;;
+      @@*) printf '%s%s%s\n' "$O_C" "$l" "$O_0" ;;
+      +*) printf '%s%s%s\n' "$O_G" "$l" "$O_0" ;;
+      -*) printf '%s%s%s\n' "$O_R" "$l" "$O_0" ;;
+      *) printf '%s\n' "$l" ;;
+    esac
+  done <"$1"
+}
+
+gw_ready() { curl -fsS --max-time 3 http://127.0.0.1:3021/readyz >/dev/null 2>&1; }
+
+# ngx_apply: gateway ready -> backup -> in-place write -> nginx -t (restore on failure) -> reload.
+ngx_apply() {
+  local orig="$NGX_FILE" c="$NGX_CONTAINER" ts bak out i
+  [ -n "$c" ] || { warn warn_ngx_no_container "$orig"; return 1; }
+  if ! gw_ready; then
+    warn warn_ngx_not_ready
+    if ask q_ngx_start y; then
+      info info_running "docker compose up -d"
+      if ! (cd "$DIR" && docker compose up -d); then warn warn_ngx_up_failed; return 1; fi
+      GW_STARTED=1
+      info info_ngx_wait "$READY_WAIT"
+      i=0
+      while ! gw_ready && [ "$i" -lt "$READY_WAIT" ]; do sleep 1; i=$((i + 1)); done
+    fi
+    gw_ready || { warn warn_ngx_untouched; return 1; }
+  fi
+  ok ok_ngx_ready
+  cmp -s "$orig" "$TMP/ngx.orig" || { warn warn_ngx_changed "$orig"; return 1; }
+
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  bak="$orig.pre-gateway-$ts"
+  # Errexit is off here (called from `||`): every step that matters is checked explicitly.
+  { cp -p "$orig" "$bak" && cmp -s "$orig" "$bak"; } || die err_ngx_backup "$bak"
+  ok ok_ngx_backup "$(hb "$bak")"
+  if [ -f "$NGX_RECORD" ] && [ "$(env_get "$NGX_RECORD" ORIGINAL)" = "$orig" ] && [ -f "$(env_get "$NGX_RECORD" BACKUP)" ]; then
+    NGX_BACKUP="$(env_get "$NGX_RECORD" BACKUP)"
+    info info_ngx_first "$NGX_BACKUP"
+  else
+    NGX_BACKUP="$bak"
+    { printf 'ORIGINAL=%s\nBACKUP=%s\nCONTAINER=%s\nCREATED=%s\n' "$orig" "$bak" "$c" "$ts" >"$NGX_RECORD" &&
+      chmod 600 "$NGX_RECORD"; } || die err_ngx_write "$NGX_RECORD"
+  fi
+
+  # Same inode: a bind-mounted single file keeps being seen by the container (never rename it).
+  if ! cat "$NGX_PREP" >"$orig"; then
+    cat "$bak" >"$orig"
+    die err_ngx_write "$orig"
+  fi
+  ok ok_ngx_written "$(hb "$orig")"
+  if ! out="$(docker exec "$c" nginx -t 2>&1)"; then
+    cat "$bak" >"$orig"
+    printf '%s\n' "$out" >&2
+    die err_ngx_test "$orig" "$bak"
+  fi
+  ok ok_ngx_test
+  if ! out="$(docker exec "$c" nginx -s reload 2>&1)"; then
+    cat "$bak" >"$orig"
+    printf '%s\n' "$out" >&2
+    die err_ngx_reload "$orig" "$bak"
+  fi
+  ok ok_ngx_reloaded
+  NGX_STATE=switched
+  return 0
+}
+
+# ngx_flow DEST-DIR [dry]: detect, prepare into DEST-DIR, then ask (or --switch-nginx) and apply.
+ngx_flow() {
+  find_nginx
+  case "$NGX_STATE" in
+    none) warn warn_ngx_none; line "$(msg ngx_docs)"; return 0 ;;
+    ambiguous) warn warn_ngx_ambiguous; line "$(msg ngx_docs)"; return 0 ;;
+    network) warn warn_ngx_network "$NGX_CONTAINER" "$NGX_NETMODE"; line "$(msg ngx_docs)"; return 0 ;;
+  esac
+  if ! ngx_prepare "$1"; then
+    case "$NGX_STATE" in
+      applied) info info_ngx_applied "$NGX_FILE" ;;
+      none) warn warn_ngx_none; line "$(msg ngx_docs)" ;;
+      *) warn warn_ngx_unrec "$NGX_REASON"; line "$(msg ngx_docs)" ;;
+    esac
+    return 0
+  fi
+  if [ "${2:-}" = dry ]; then
+    line "$(msg dry_ngx "$(hb "$NGX_FILE")")"
+    show_diff "$1/remnawave-nginx.diff"
+    return 0
+  fi
+  ok ok_ngx_prepared "$(hb "$NGX_PREP")" "$(hb "$NGX_DIFF")"
+  if [ "$NO_SWITCH_NGINX" -eq 1 ]; then return 0; fi
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    show_diff "$NGX_DIFF"
+    ask q_ngx_switch n || { info info_ngx_not_switched; return 0; }
+  elif [ "$SWITCH_NGINX" -eq 1 ]; then
+    show_diff "$NGX_DIFF"
+  else
+    return 0
+  fi
+  ngx_apply || return 1
+  return 0
+}
+
+sub_check_cmd() {
+  local p="${SUB_PREFIX:-$(env_get "$DIR/.env" SUBSCRIPTION_PATH_PREFIX)}"
+  printf "curl -sS -o /dev/null -w '%%{http_code}\\\\n' -H 'User-Agent: Happ/1.0' https://%s/%s<shortUuid>" \
+    "${NGX_SUB_DOMAIN:-<subscription-domain>}" "${p:+$p/}"
+}
+dir_arg() { if [ "$DIR" != /opt/subscription-gateway ]; then printf ' --dir %s' "$DIR"; fi; }
+
+# ------------------------------------------------------- rollback of the Nginx switch
+if [ "$ROLLBACK_NGINX" -eq 1 ]; then
+  step r_step
+  [ -f "$NGX_RECORD" ] || die err_rb_none "$NGX_RECORD"
+  rb_orig="$(env_get "$NGX_RECORD" ORIGINAL)"; rb_bak="$(env_get "$NGX_RECORD" BACKUP)"; rb_c="$(env_get "$NGX_RECORD" CONTAINER)"
+  [ -f "$rb_bak" ] || die err_rb_missing "$rb_bak"
+  [ -f "$rb_orig" ] || die err_rb_missing "$rb_orig"
+  ok ok_rb_record "$(hb "$rb_orig")" "$(hb "$rb_bak")" "$(hb "$rb_c")"
+  if cmp -s "$rb_orig" "$rb_bak"; then info info_rb_same "$rb_orig" "$rb_bak"; exit 0; fi
+  TMP="$(mktemp -d)"
+  diff -u --label "$rb_orig (now)" --label "$rb_bak" "$rb_orig" "$rb_bak" >"$TMP/rb.diff" || [ $? -eq 1 ]
+  show_diff "$TMP/rb.diff"
+  [ "$DRY_RUN" -eq 0 ] || { line "$(msg dry_head)"; exit 0; }
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    ask q_rb n "$rb_orig" "$rb_bak" || { info info_ngx_not_switched; exit 0; }
+  elif [ "$YES" -eq 0 ]; then
+    die err_rb_yes
+  fi
+  cat "$rb_bak" >"$rb_orig"
+  ok ok_rb_restored "$(hb "$rb_orig")" "$(hb "$rb_bak")"
+  if ! out="$(docker exec "$rb_c" nginx -t 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    die err_rb_test "$rb_c"
+  fi
+  ok ok_ngx_test
+  if ! out="$(docker exec "$rb_c" nginx -s reload 2>&1)"; then printf '%s\n' "$out" >&2; die err_rb_reload "$rb_c"; fi
+  mv "$NGX_RECORD" "$NGX_RECORD.rolled-back-$(date -u +%Y%m%dT%H%M%SZ)"
+  ok ok_rb_done
+  exit 0
+fi
+
+# ------------------------------------------- --switch-nginx on an existing installation
+if [ "$SWITCH_ONLY" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then step step_dry; else step n_step_1; fi
+  ok ok_up_found "$(hb "$DIR")"
+  API_DOMAIN="$(env_get "$DIR/.env" MANAGEMENT_TRUSTED_HOSTS)"; API_DOMAIN="${API_DOMAIN%%,*}"; API_DOMAIN="${API_DOMAIN// /}"
+  API_DOMAIN="${API_DOMAIN,,}"
+  if valid_domain "$API_DOMAIN"; then ok ok_up_domain "$(hb "$API_DOMAIN")"; discover_certs; else API_DOMAIN=""; fi
+  if [ -n "$CERT_PATH" ]; then ok ok_cert_found "$(hb "$(cert_summary)")"; fi
+  TMP="$(mktemp -d)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    line "$(msg dry_head)"
+    ngx_flow "$TMP" dry
+    exit 0
+  fi
+  step n_step_2
+  rc=0; ngx_flow "$DIR/nginx" || rc=1
+  step n_step_3
+  case "$NGX_STATE" in
+    switched)
+      kv k_nginx "$(msg v_ngx_switched "$NGX_BACKUP")"
+      line ""
+      printf '%s%s%s\n' "$O_B" "$(msg ns_head)" "$O_0"
+      line " $(msg ns_ngx_check)"; cmdl "$(sub_check_cmd)"
+      line " $(msg ns_ngx_rollback)"; cmdl "sudo bash install.sh --rollback-nginx$(dir_arg)"
+      if [ "$NGX_API" != added ]; then line " $(msg ns_api_manual)"; line "      $(msg ns_nginx_file "$(hb "$DIR/nginx/gateway-api.conf")")"; fi
+      ;;
+    prepared)
+      kv k_nginx "$(msg v_ngx_prepared)"
+      line ""
+      printf '%s%s%s\n' "$O_B" "$(msg ns_head)" "$O_0"
+      line " $(msg ns_ngx_switch "$(hb "$NGX_DIFF")")"; cmdl "sudo bash install.sh --switch-nginx$(dir_arg)"
+      ;;
+    applied) kv k_nginx "$(msg v_ngx_applied)" ;;
+    *) kv k_nginx "$(msg v_ngx_manual)"; rc=1 ;;
+  esac
+  exit "$rc"
+fi
 
 # ------------------------------------------------------------------- upgrade
 if [ "$UPGRADE" -eq 1 ]; then
@@ -625,24 +1376,8 @@ API_DOMAIN="${API_DOMAIN,,}"
 valid_domain "$API_DOMAIN" || die err_domain_invalid "$API_DOMAIN"
 ok ok_domain "$(hb "$API_DOMAIN")"
 
-# choose KEY [args...] -- item...: sets CHOICE to the 1-based index; Enter or non-interactive picks 1.
-CHOICE=1
-choose() {
-  local title=() i n ans
-  while [ $# -gt 0 ] && [ "$1" != -- ]; do title+=("$1"); shift; done
-  shift
-  CHOICE=1
-  [ "$INTERACTIVE" -eq 1 ] || return 0
-  printf '%s%s%s\n' "$E_B" "$(msg "${title[@]}")" "$E_0" >&2
-  i=1; for n in "$@"; do printf '  %d) %s\n' "$i" "$n" >&2; i=$((i + 1)); done
-  prompt p_choose
-  read -r ans || ans=""
-  if [[ "$ans" =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le "$#" ]; then CHOICE="$ans"; fi
-  return 0
-}
 
 # ----------------------------------------------------------------- detection
-if [ -z "$REMNAWAVE_DIR" ] && [ -f /opt/remnawave/.env ]; then REMNAWAVE_DIR=/opt/remnawave; fi
 
 NETWORK="remnawave-network"
 NETWORK_FOUND=0
@@ -674,107 +1409,6 @@ if [ -n "$REMNAWAVE_DIR" ] && [ -r "$REMNAWAVE_DIR/.env" ]; then
   if [[ "$raw" =~ ^[A-Za-z0-9_-]+$ ]]; then SUB_PREFIX="$raw"; fi
 fi
 
-# ------------------------------------------------- certificate discovery (read-only)
-host_matches() { # host san  (RFC 6125: wildcard only as the whole left-most label, one label)
-  local host="$1" san="${2,,}" suffix label
-  [ "$host" = "$san" ] && return 0
-  [[ "$san" == \*.* ]] || return 1
-  suffix="${san#\*}"                      # .example.com
-  [[ "${suffix#.}" == *.* ]] || return 1  # refuse *.tld
-  [[ "$host" == *"$suffix" ]] || return 1
-  label="${host%"$suffix"}"
-  [ -n "$label" ] && [[ "$label" != *.* ]]
-}
-
-CANDS=()   # name SEP sans SEP epoch SEP cert SEP key
-declare -A SEEN=()
-
-add_cand() { # name sans epoch cert key
-  local real
-  real="$(readlink -f "$4" 2>/dev/null || printf '%s' "$4")"
-  [ -z "${SEEN[$real]:-}" ] || return 0
-  SEEN[$real]=1
-  CANDS+=("$1$SEP$2$SEP$3$SEP$4$SEP$5")
-}
-
-CERT_NAME=""; CERT_SANS=""; CERT_EXPIRY=""; CERT_PATH=""; KEY_PATH=""
-
-discover_certs() {
-  local now name sans expiry cert key epoch scan_globs f out end c s n labels=() safe_path
-  now="$(date +%s)"
-  if command -v certbot >/dev/null 2>&1; then
-    while IFS=$'\t' read -r name sans expiry cert key; do
-      [ -n "$cert" ] || continue
-      case "$expiry" in *EXPIRED*) continue ;; esac
-      epoch="$(date -d "${expiry%% (*}" +%s 2>/dev/null || echo 0)"
-      add_cand "$name" "$sans" "$epoch" "$cert" "$key"
-    done < <(certbot certificates 2>/dev/null | awk '
-      /Certificate Name:/ { n=$0; sub(/.*Certificate Name: */,"",n) }
-      /Domains:/ { d=$0; sub(/.*Domains: */,"",d) }
-      /Expiry Date:/ { e=$0; sub(/.*Expiry Date: */,"",e) }
-      /Certificate Path:/ { c=$0; sub(/.*Certificate Path: */,"",c) }
-      /Private Key Path:/ { k=$0; sub(/.*Private Key Path: */,"",k); printf "%s\t%s\t%s\t%s\t%s\n", n, d, e, c, k }
-    ' || true)
-  fi
-
-  scan_globs="${GATEWAY_INSTALL_CERT_GLOBS:-/etc/letsencrypt/live/*/fullchain.pem}"
-  if [ -z "${GATEWAY_INSTALL_CERT_GLOBS:-}" ] && [ -n "$REMNAWAVE_DIR" ]; then
-    scan_globs="$scan_globs $REMNAWAVE_DIR/*/fullchain.pem $REMNAWAVE_DIR/certs/*/fullchain.pem $REMNAWAVE_DIR/ssl/*/fullchain.pem"
-  fi
-  # Unquoted on purpose: the globs must expand.
-  # shellcheck disable=SC2086
-  for f in $scan_globs; do
-    [ -r "$f" ] || continue
-    key="$(dirname "$f")/privkey.pem"
-    [ -e "$key" ] || continue
-    out="$(openssl x509 -in "$f" -noout -ext subjectAltName -enddate 2>/dev/null)" || continue
-    sans="$(printf '%s\n' "$out" | grep -o 'DNS:[^, ]*' | sed 's/^DNS://' | tr '\n' ' ' | sed 's/ $//' || true)"
-    end="$(printf '%s\n' "$out" | sed -n 's/^notAfter=//p')"
-    epoch="$(date -d "$end" +%s 2>/dev/null || echo 0)"
-    [ -n "$sans" ] || continue
-    add_cand "$(basename "$(dirname "$f")")" "$sans" "$epoch" "$f" "$key"
-  done
-
-  MATCHES=()
-  for c in "${CANDS[@]}"; do
-    IFS="$SEP" read -r _n sans epoch _c _k <<<"$c"
-    [ "$epoch" -gt "$now" ] || continue
-    for s in $sans; do
-      if host_matches "$API_DOMAIN" "$s"; then MATCHES+=("$c"); break; fi
-    done
-  done
-
-  if [ "${#MATCHES[@]}" -gt 0 ]; then
-    mapfile -t MATCHES < <(printf '%s\n' "${MATCHES[@]}" | sort -t "$SEP" -k3,3nr)
-    for c in "${MATCHES[@]}"; do
-      IFS="$SEP" read -r n sans epoch _c _k <<<"$c"
-      labels+=("$(msg cert_label "$n" "$sans" "$(date -u -d "@$epoch" +%Y-%m-%d)")")
-    done
-    if [ "${#MATCHES[@]}" -gt 1 ]; then
-      choose choose_cert "$API_DOMAIN" -- "${labels[@]}"
-    else
-      CHOICE=1
-    fi
-    IFS="$SEP" read -r CERT_NAME CERT_SANS epoch CERT_PATH KEY_PATH <<<"${MATCHES[$((CHOICE - 1))]}"
-    CERT_EXPIRY="$(date -u -d "@$epoch" +%Y-%m-%d)"
-    safe_path='^/[A-Za-z0-9._/+@-]+$'
-    if ! [[ "$CERT_PATH" =~ $safe_path && "$KEY_PATH" =~ $safe_path ]]; then
-      warn warn_cert_paths
-      CERT_NAME=""; CERT_PATH=""; KEY_PATH=""
-    fi
-  fi
-  return 0
-}
-
-cert_summary() {
-  if [ -n "$CERT_NAME" ]; then
-    msg cs_found "$CERT_NAME" "$CERT_SANS" "$CERT_EXPIRY" "$CERT_PATH"
-    if [ "$CERT_ISSUED" -eq 1 ]; then msg cs_issued; fi
-  else
-    msg cs_none
-  fi
-}
-
 # ----------------------------------------------------------------- dry run
 if [ "$DRY_RUN" -eq 1 ]; then
   discover_certs
@@ -787,6 +1421,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   line "$(msg dry_prefix "$(hb "${SUB_PREFIX:-$(msg v_none)}")")"
   line "$(msg dry_cert "$(hb "$(cert_summary)")")"
   if [ -z "$CERT_PATH" ] && [ "$NO_ISSUE" -eq 0 ]; then line "$(msg dry_offer "$API_DOMAIN")"; fi
+  TMP="$(mktemp -d)"
+  ngx_flow "$TMP" dry
   exit 0
 fi
 
@@ -838,19 +1474,6 @@ chmod 600 "$DIR/.env"
 ok ok_config "$(hb "$DIR")"
 
 # ------------------------------------------------- optional certificate issuance
-# ask KEY default(y|n) [args...]: returns 0 for yes. Non-interactive: the default.
-# Yes: y/yes/д/да, no: n/no/н/нет, in any letter case; anything else gives the default.
-ask() {
-  local key="$1" def="$2" ans; shift 2
-  [ "$INTERACTIVE" -eq 1 ] || { [ "$def" = y ]; return; }
-  prompt "$key" "$@"
-  read -r ans || ans=""
-  case "${ans,,}" in
-    y|yes|д|да|Д|ДА|Да) return 0 ;;
-    n|no|н|нет|Н|НЕТ|Нет) return 1 ;;
-    *) [ "$def" = y ] ;;
-  esac
-}
 
 local_addrs() { ip -o addr 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'; }
 
@@ -1001,15 +1624,27 @@ ok ok_nginx "$(hb "$DIR/nginx/gateway-api.conf")"
 
 (cd "$DIR" && docker compose config -q) || die err_compose_config "$DIR"
 
-# ------------------------------------------------------------------- summary
+# ------------------------------------------------------- Remnawave Nginx (optional)
 step step_5
-line "$(msg sum_head "$(hb "$DIR")")"
+ngx_flow "$DIR/nginx" || true
+
+# ------------------------------------------------------------------- summary
+step step_6
+if [ "$NGX_STATE" = switched ]; then line "$(msg sum_head_up "$(hb "$DIR")")"
+elif [ "$GW_STARTED" -eq 1 ]; then line "$(msg sum_head_started "$(hb "$DIR")")"
+else line "$(msg sum_head "$(hb "$DIR")")"; fi
 kv k_channel "$CHANNEL"
 kv k_env "$ENV_STATE"
 kv k_domain "$API_DOMAIN"
 if [ "$NETWORK_FOUND" -eq 1 ]; then kv k_network "$NETWORK"; else kv k_network "$NETWORK ($(msg v_net_none))"; fi
 printf '%s%s%s\n' "$(msg k_sub)" "$(hb "${SUB_URL:-$(msg v_sub_none)}")" "${SUB_PREFIX:+$(msg v_prefix "$(hb "$SUB_PREFIX")")}"
 kv k_cert "$(cert_summary)"
+case "$NGX_STATE" in
+  switched) kv k_nginx "$(msg v_ngx_switched "$NGX_BACKUP")" ;;
+  prepared) kv k_nginx "$(msg v_ngx_prepared)" ;;
+  applied) kv k_nginx "$(msg v_ngx_applied)" ;;
+  *) kv k_nginx "$(msg v_ngx_manual)" ;;
+esac
 line ""
 printf '%s%s%s\n' "$O_B" "$(msg ns_head)" "$O_0"
 n=1
@@ -1019,10 +1654,34 @@ if [ -z "$CERT_PATH" ]; then
   cmdl "sudo certbot certonly --standalone -d $API_DOMAIN"
   line "    $(msg ns_wild) ${O_M}sudo certbot certonly --manual --preferred-challenges dns -d '*.${API_DOMAIN#*.}'${O_0})"
 fi
-num "$(msg ns_nginx)"
-line "      $(msg ns_nginx_file "$(hb "$DIR/nginx/gateway-api.conf")")"
-num "$(msg ns_start)"
-cmdl "cd $DIR && docker compose up -d && curl -fsS http://127.0.0.1:3021/readyz"
+case "$NGX_STATE" in
+  switched)
+    num "$(msg ns_ngx_check)"
+    cmdl "$(sub_check_cmd)"
+    num "$(msg ns_ngx_rollback)"
+    cmdl "sudo bash install.sh --rollback-nginx$(dir_arg)"
+    ;;
+  prepared)
+    num "$(msg ns_start)"
+    cmdl "cd $DIR && docker compose up -d && curl -fsS http://127.0.0.1:3021/readyz"
+    num "$(msg ns_ngx_switch "$(hb "$NGX_DIFF")")"
+    cmdl "sudo bash install.sh --switch-nginx$(dir_arg)"
+    ;;
+  applied)
+    num "$(msg ns_start)"
+    cmdl "cd $DIR && docker compose up -d && curl -fsS http://127.0.0.1:3021/readyz"
+    ;;
+  *)
+    num "$(msg ns_nginx)"
+    line "      $(msg ns_nginx_file "$(hb "$DIR/nginx/gateway-api.conf")")"
+    num "$(msg ns_start)"
+    cmdl "cd $DIR && docker compose up -d && curl -fsS http://127.0.0.1:3021/readyz"
+    ;;
+esac
+if { [ "$NGX_STATE" = switched ] || [ "$NGX_STATE" = prepared ]; } && [ "$NGX_API" != added ]; then
+  num "$(msg ns_api_manual)"
+  line "      $(msg ns_nginx_file "$(hb "$DIR/nginx/gateway-api.conf")")"
+fi
 line ""
 line "$(msg ns_token)"
 cmdl "cd $DIR && docker compose exec gateway gateway token:create"
