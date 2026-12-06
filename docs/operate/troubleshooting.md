@@ -1,18 +1,18 @@
-# Troubleshooting
+# Диагностика
 
-| Symptom | Likely cause | Action |
+| Симптом | Вероятная причина | Действие |
 |---|---|---|
-| Gateway exits at start naming a variable | Invalid ENV value | Fix the named variable, see [Environment](../configure/environment.md). |
-| Subscriptions work but blocks are not applied | Storage unreachable with `FAIL_OPEN_ENABLED=true` | Check health, circuit metrics and PostgreSQL/Valkey logs. See [Outage policy](../configure/outage-policy.md). |
-| `503` on subscription requests | Storage unreachable with `FAIL_OPEN_ENABLED=false`, or upstream down | Check which: fail-closed 503 vs upstream error metrics. |
-| Management API `503` | PostgreSQL or schema not ready | Check `/readyz` (`schemaReady`, `managementReady`) and the `storage not ready` log lines; check `DATABASE_URL` and `AUTO_MIGRATE`. See [Health](health.md#startup). |
-| Management API `400` through Nginx | `Host` not trusted | Add the API domain to `MANAGEMENT_TRUSTED_HOSTS`. See [Health](health.md). |
-| Gateway exits at start naming `CLIENT_FORMAT_RULES` | Invalid rules JSON or pattern | See [Client format rules](../configure/environment.md#client-format-rules). |
-| Blocked device gets a placeholder its app cannot parse | Panel uses custom response rules | Mirror them with `CLIENT_FORMAT_RULES`. |
-| Management API `401` | Wrong, rotated or expired token | `docker compose exec gateway gateway token:status`; after a lost rotation response use `gateway token:reset` the same way. See [Authentication](../api/authentication.md#cli). |
-| Blocked device still gets real nodes | Client has not refreshed yet, or sends a different HWID | Blocks apply on next refresh; compare the exact `shortId` and HWID with `POST /devices/check`. |
-| Device is not blocked and sends no HWID | By design | Requests without HWID always pass through. |
-| Unblocked device still sees the placeholder | Client cached the response | Refresh the subscription in the client; validators are handled so a stale `304` is not served after unblock. |
-| External proxy retries the blocked response | Nginx `proxy_next_upstream` too broad | Do not retry intentional blocks or fail-closed 503. See [TLS](../integrate/tls.md). |
+| Шлюз завершается при запуске, называя переменную | Неверное значение переменной окружения | Исправьте названную переменную, см. [Переменные окружения](../configure/environment.md). |
+| Подписки работают, но блокировки не применяются | Хранилище недоступно при `FAIL_OPEN_ENABLED=true` | Проверьте состояние, метрики circuit breaker и логи PostgreSQL/Valkey. См. [Политику при сбоях](../configure/outage-policy.md). |
+| `503` на запросах подписки | Хранилище недоступно при `FAIL_OPEN_ENABLED=false`, либо апстрим недоступен | Определите, что именно: fail-closed 503 или метрики ошибок апстрима. |
+| `503` от API управления | PostgreSQL или схема не готовы | Проверьте `/readyz` (`schemaReady`, `managementReady`) и строки лога `storage not ready`; проверьте `DATABASE_URL` и `AUTO_MIGRATE`. См. [Состояние](health.md#startup). |
+| `400` от API управления через Nginx | `Host` не входит в доверенные | Добавьте домен API в `MANAGEMENT_TRUSTED_HOSTS`. См. [Состояние](health.md). |
+| Шлюз завершается при запуске, называя `CLIENT_FORMAT_RULES` | Неверный JSON правил или шаблон | См. [Правила форматов клиентов](../configure/environment.md#client-format-rules). |
+| Заблокированное устройство получает заглушку, которую его приложение не может разобрать | Панель использует собственные правила ответа | Повторите их через `CLIENT_FORMAT_RULES`. |
+| `401` от API управления | Неверный, ротированный или истёкший токен | `docker compose exec gateway gateway token:status`; после потери ответа ротации используйте `gateway token:reset` так же. См. [Аутентификацию](../api/authentication.md#cli). |
+| Заблокированное устройство всё ещё получает настоящие ноды | Клиент ещё не обновил подписку или отправляет другой HWID | Блокировки применяются при следующем обновлении; сравните точные `shortId` и HWID через `POST /devices/check`. |
+| Устройство не блокируется и не отправляет HWID | Так задумано | Запросы без HWID всегда проходят. |
+| Разблокированное устройство всё ещё видит заглушку | Клиент закэшировал ответ | Обновите подписку в клиенте; валидаторы обрабатываются так, чтобы устаревший `304` не отдавался после разблокировки. |
+| Внешний прокси повторяет ответ о блокировке | Слишком широкий `proxy_next_upstream` в Nginx | Не повторяйте намеренные блокировки и fail-closed 503. См. [TLS](../integrate/tls.md). |
 
-Logs never contain raw paths, queries, tokens or HWIDs. When filing an issue use synthetic identifiers and raise detail with `LOG_LEVEL`, for example `info,app=debug`.
+Логи никогда не содержат исходных путей, запросов, токенов и HWID. При создании issue используйте синтетические идентификаторы и повышайте детализацию через `LOG_LEVEL`, например `info,app=debug`.

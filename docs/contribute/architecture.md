@@ -1,51 +1,51 @@
-# Architecture
+# Архитектура
 
-One Rust process on the official Laravel for Rust framework, with two isolated HTTP listeners sharing one `Gateway` state (policy engine, caches, settings snapshot, storage clients, metrics), as decided in [ADR 0001](../adr/0001-runtime-topology.md):
+Один процесс Rust на официальном фреймворке Laravel for Rust с двумя изолированными HTTP-listener, использующими общее состояние `Gateway` (движок политики, кэши, снимок настроек, клиенты хранилищ, метрики), как решено в [ADR 0001](../adr/0001-runtime-topology.md):
 
-| Listener | Default port | Built with | Purpose |
+| Listener | Порт по умолчанию | Построен на | Назначение |
 |---|---|---|---|
-| Subscription | 3020 | Raw Axum router, one fallback handler (`src/subscription/`) | Transparent proxy to the Remnawave subscription page; placeholder for blocked devices. No management routes. |
-| Management | 3021 | Laravel application (`Application::serve`) | Authenticated REST API under `/api/v1`, plus `/healthz`, `/readyz`, `/metrics` ([health](../operate/health.md)). |
+| Подписки | 3020 | Чистый роутер Axum, один fallback-обработчик (`src/subscription/`) | Прозрачный прокси к странице подписки Remnawave; заглушка для заблокированных устройств. Без маршрутов управления. |
+| Управление | 3021 | Приложение Laravel (`Application::serve`) | REST API с аутентификацией под `/api/v1`, а также `/healthz`, `/readyz`, `/metrics` ([состояние](../operate/health.md)). |
 
-Nginx terminates TLS and routes domains. PostgreSQL and Valkey are private to the gateway's Compose project; only the upstream subscription page is reached over the Remnawave network.
+Nginx терминирует TLS и маршрутизирует домены. PostgreSQL и Valkey приватны для Compose-проекта шлюза; по сети Remnawave достигается только апстрим — страница подписки.
 
-## Process lifecycle
+## Жизненный цикл процесса
 
-`src/main.rs` with no arguments (or `serve`):
+`src/main.rs` без аргументов (или `serve`):
 
-1. Builds the Laravel application. Invalid environment variables are printed one per line, and the process exits with code 1.
-2. Installs logging and starts one Tokio runtime.
-3. Resolves the `Gateway` singleton once and binds the subscription listener on `BIND_HOST:SUBSCRIPTION_PORT`. A bind failure exits with code 1.
-4. Spawns the background [startup task](../operate/health.md#startup) (`src/services/startup.rs`).
-5. Serves the management application on `BIND_HOST:MANAGEMENT_PORT`.
+1. Собирает приложение Laravel. Неверные переменные окружения выводятся по одной на строку, и процесс завершается с кодом 1.
+2. Устанавливает логирование и запускает один рантайм Tokio.
+3. Один раз разрешает синглтон `Gateway` и привязывает listener подписок к `BIND_HOST:SUBSCRIPTION_PORT`. Ошибка привязки завершает процесс с кодом 1.
+4. Запускает фоновую [задачу запуска](../operate/health.md#startup) (`src/services/startup.rs`).
+5. Обслуживает приложение управления на `BIND_HOST:MANAGEMENT_PORT`.
 
-SIGTERM or Ctrl+C stops both listeners. In-flight subscription requests get `SERVER_SHUTDOWN_TIMEOUT` to finish, as management requests do. Any other argument runs a framework console command (`migrate`, `token:*`, `list`). Migrations at startup run that same binary as a child process.
+SIGTERM или Ctrl+C останавливают оба listener. Текущим запросам подписки даётся `SERVER_SHUTDOWN_TIMEOUT` на завершение, как и запросам управления. Любой другой аргумент запускает консольную команду фреймворка (`migrate`, `token:*`, `list`). Миграции при запуске запускают этот же бинарник как дочерний процесс.
 
-## Hot path
+## Горячий путь
 
-1. Only `GET` and `HEAD` requests are evaluated, and only when all of these hold:
-    - The path is a Remnawave subscription path: `[/{SUBSCRIPTION_PATH_PREFIX}]/{shortId}[/{clientType}]`. Segments are percent-decoded and the prefix is matched case-insensitively, as the upstream router does, so encoding the path cannot evade a block.
-    - The request carries an `x-hwid` header.
-    - The `User-Agent` is not a browser one.
+1. Оцениваются только запросы `GET` и `HEAD`, и только когда выполнены все условия:
+    - Путь — путь подписки Remnawave: `[/{SUBSCRIPTION_PATH_PREFIX}]/{shortId}[/{clientType}]`. Сегменты декодируются из percent-кодирования, а префикс сопоставляется без учёта регистра, как это делает роутер апстрима, поэтому кодирование пути не позволяет обойти блокировку.
+    - В запросе есть заголовок `x-hwid`.
+    - `User-Agent` не браузерный.
 
-    Everything else is proxied unchanged, including assets, browser pages and `/api/v1/...`.
-2. The HWID value is never normalized. A malformed or repeated `x-hwid` header is counted and, with `MALFORMED_HWID_POLICY=passthrough` (default), proxied without evaluation.
-3. The decision for the exact `(shortId, HWID)` comes from the bounded in-memory L1, then Valkey L2, then an indexed PostgreSQL query, all within one lookup deadline. Allow and deny are cached explicitly; misses and errors are not.
-4. What happens next depends on the decision:
-    - **Blocked:** render the placeholder locally and return `200`; the upstream is not called. The format comes from the path suffix, then User-Agent rules, then Base64. Settings are the global snapshot plus the block's override. An invalid override renders with the global settings, and a render failure renders with built-in defaults, so a confirmed block is never bypassed. `HEAD` gets the same headers with no body. Rendered placeholders are kept in a bounded cache keyed by block id and version, settings version, format and client family; blocks without an override share one entry.
-    - **Allowed:** proxy with the conditional request headers (`If-None-Match`, `If-Modified-Since`, …) removed. The upstream then always returns a full body, so a refresh after an unblock replaces the placeholders and never gets a `304`.
-    - **Unknown** (storage unavailable): a block already confirmed under the current epoch and still in L1 is enforced even past its TTL; otherwise proxy when `FAIL_OPEN_ENABLED=true`, else return `503` with `Cache-Control: no-store` and `Retry-After: 30`. See the [outage policy](../configure/outage-policy.md). Outages are never cached.
+    Всё остальное проксируется без изменений, включая ресурсы, страницы браузера и `/api/v1/...`.
+2. Значение HWID никогда не нормализуется. Некорректный или повторяющийся заголовок `x-hwid` учитывается и при `MALFORMED_HWID_POLICY=passthrough` (по умолчанию) проксируется без оценки.
+3. Решение для точной пары `(shortId, HWID)` берётся из ограниченного L1 в памяти, затем из Valkey L2, затем из индексированного запроса PostgreSQL, всё в рамках одного дедлайна поиска. Разрешение и запрет кэшируются явно; промахи и ошибки — нет.
+4. Дальнейшее зависит от решения:
+    - **Заблокировано:** заглушка формируется локально и возвращается `200`; апстрим не вызывается. Формат определяется суффиксом пути, затем правилами по User-Agent, затем Base64. Настройки — глобальный снимок плюс переопределение блокировки. Неверное переопределение формируется по глобальным настройкам, а сбой формирования — по встроенным значениям по умолчанию, поэтому подтверждённая блокировка никогда не обходится. `HEAD` получает те же заголовки без тела. Сформированные заглушки хранятся в ограниченном кэше с ключом из id и версии блокировки, версии настроек, формата и семейства клиента; блокировки без переопределения делят одну запись.
+    - **Разрешено:** проксируется с удалёнными заголовками условных запросов (`If-None-Match`, `If-Modified-Since`, …). Апстрим тогда всегда возвращает полное тело, поэтому обновление после разблокировки заменяет заглушки и никогда не получает `304`.
+    - **Неизвестно** (хранилище недоступно): блокировка, уже подтверждённая в текущей эпохе и всё ещё лежащая в L1, применяется даже после истечения TTL; иначе проксирование при `FAIL_OPEN_ENABLED=true`, в противном случае `503` с `Cache-Control: no-store` и `Retry-After: 30`. См. [политику при сбоях](../configure/outage-policy.md). Сбои никогда не кэшируются.
 
-Block expiry is checked on every hit and cache TTL is capped to it. Time uses a monotonic clock for durations and UTC for expiry. The hot path logs no paths, queries, HWIDs or tokens; it only counts low-cardinality metrics.
+Срок действия блокировки проверяется при каждом попадании, а TTL кэша ограничивается им. Для длительностей используется монотонные часы, для сроков действия — UTC. Горячий путь не логирует пути, запросы, HWID и токены; он лишь считает метрики с низкой кардинальностью.
 
-## Consistency
+## Согласованность { #consistency }
 
-PostgreSQL is authoritative. A mutation commits (with its audit row and a bump of the durable decision epoch) before it is acknowledged; then the touched L1 keys are dropped and the new epoch is written to Valkey. Cache entries are tagged with the epoch observed *before* their lookup started and are trusted only while that epoch is current, so a read racing a write cannot repopulate a stale decision. L2 keys are namespaced by epoch, so a failed Valkey update, a Valkey restart or a stale AOF restore can only surface entries of an epoch the process no longer trusts. The in-process epoch only moves forward once PostgreSQL confirmed it. The startup task re-reads the epoch and the settings every 30 s, which bounds the stale window after a missed update. Single instance is the supported topology (`src/policy/mod.rs` documents the model).
+PostgreSQL является авторитетным источником. Мутация фиксируется (вместе со строкой аудита и увеличением устойчивой эпохи решений) до подтверждения; затем затронутые ключи L1 сбрасываются, а новая эпоха записывается в Valkey. Записи кэша помечаются эпохой, наблюдавшейся *до* начала их поиска, и считаются достоверными, только пока эта эпоха актуальна, поэтому чтение, гоняющееся с записью, не может повторно заполнить устаревшее решение. Ключи L2 разнесены по пространствам имён эпохи, поэтому неудачное обновление Valkey, перезапуск Valkey или восстановление устаревшего AOF могут лишь выставить записи эпохи, которой процесс больше не доверяет. Эпоха в процессе двигается только вперёд, после подтверждения PostgreSQL. Задача запуска перечитывает эпоху и настройки каждые 30 с, что ограничивает окно устаревания после пропущенного обновления. Поддерживаемая топология — один экземпляр (`src/policy/mod.rs` описывает модель).
 
-Response configuration is an atomically swapped snapshot (last valid kept, built-in defaults if none), so a config failure never lets a confirmed block through, and no database query happens per request for it.
+Конфигурация ответов — атомарно заменяемый снимок (сохраняется последний валидный, при его отсутствии встроенные значения по умолчанию), поэтому сбой конфигурации никогда не пропускает подтверждённую блокировку, и ради неё на каждый запрос не выполняется запросов к базе данных.
 
-## Proxy contract
+## Контракт прокси
 
-Method, path, query and relevant headers and body are preserved; hop-by-hop and Connection-nominated headers are stripped; redirects are not followed; the upstream URL is fixed configuration, never derived from the request; bodies are size-limited. Upstream connection failures return `502`, timeouts `504`, oversized bodies `413`, all with `Cache-Control: no-store`.
+Метод, путь, запрос и значимые заголовки и тело сохраняются; hop-by-hop заголовки и заголовки, названные в Connection, удаляются; редиректы не отслеживаются; URL апстрима — фиксированная конфигурация, никогда не выводится из запроса; тела ограничены по размеру. Ошибки соединения с апстримом возвращают `502`, таймауты `504`, слишком большие тела `413`, все с `Cache-Control: no-store`.
 
-Architecture decisions are recorded in the [ADR index](../adr/index.md).
+Архитектурные решения записаны в [индексе ADR](../adr/index.md).

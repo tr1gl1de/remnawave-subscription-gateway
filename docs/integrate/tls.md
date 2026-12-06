@@ -1,6 +1,6 @@
-# TLS for the management hostname
+# TLS для имени хоста управления
 
-The gateway never issues or terminates TLS. Nginx does, using Certbot certificates. Decide which scenario applies before switching Nginx.
+Шлюз никогда не выпускает и не терминирует TLS. Это делает Nginx с сертификатами Certbot. Прежде чем переключать Nginx, определите, какой сценарий вам подходит.
 
 ```text
 certbot certificates
@@ -11,47 +11,47 @@ certbot certificates
            no HTTP, or wildcard wanted           -> DNS-01 (D)
 ```
 
-## A. Check existing certificates
+## A. Проверьте существующие сертификаты
 
 ```bash
 certbot certificates
 openssl x509 -in /etc/letsencrypt/live/example.com/fullchain.pem -noout -checkhost gateway-api.example.com -enddate
 ```
 
-`example.com` + `*.example.com` covers `gateway-api.example.com`, but not nested (`a.b.example.com`) or unrelated names. Expect `Host gateway-api.example.com does match certificate`. Also verify what is served:
+`example.com` + `*.example.com` покрывает `gateway-api.example.com`, но не вложенные имена (`a.b.example.com`) и не посторонние имена. Ожидайте `Host gateway-api.example.com does match certificate`. Также проверьте, что именно отдаётся:
 
 ```bash
 openssl s_client -connect 127.0.0.1:443 -servername gateway-api.example.com </dev/null 2>/dev/null \
   | openssl x509 -noout -subject -enddate
 ```
 
-Each unrelated hostname needs a certificate whose SAN covers it, or its own `server` block with its own certificate.
+Каждому постороннему имени хоста нужен сертификат, SAN которого его покрывает, либо собственный блок `server` со своим сертификатом.
 
-## If not covered
+## Если имя не покрыто
 
-Check who holds port 80 and that DNS A/AAAA records are correct:
+Проверьте, кто занимает порт 80, и что DNS-записи A/AAAA верны:
 
 ```bash
 ss -ltnp 'sport = :80'
 ```
 
-| Scenario | When | Command |
+| Сценарий | Когда | Команда |
 |---|---|---|
-| B. Standalone HTTP-01 | Port 80 free, publicly reachable | `certbot certonly --standalone -d gateway-api.example.com` |
-| C. Webroot HTTP-01 | Nginx owns port 80 | `certbot certonly --webroot -w /var/www/certbot -d gateway-api.example.com` |
-| D. DNS-01 | No HTTP access, or wildcard | `certbot certonly --dns-<provider> --dns-<provider>-credentials /root/.secrets/<provider>.ini -d gateway-api.example.com` |
+| B. Standalone HTTP-01 | Порт 80 свободен, доступен публично | `certbot certonly --standalone -d gateway-api.example.com` |
+| C. Webroot HTTP-01 | Порт 80 занят Nginx | `certbot certonly --webroot -w /var/www/certbot -d gateway-api.example.com` |
+| D. DNS-01 | Нет доступа по HTTP или нужен wildcard | `certbot certonly --dns-<provider> --dns-<provider>-credentials /root/.secrets/<provider>.ini -d gateway-api.example.com` |
 
-For C, share `/var/www/certbot` with the Nginx container and add to the port-80 server:
+Для C предоставьте `/var/www/certbot` контейнеру Nginx и добавьте в сервер на порту 80:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { root /var/www/certbot; }
 ```
 
-For D, install the provider plugin matching your Certbot method (verify with `certbot plugins`), use a DNS token scoped to the zone, store the credentials file with mode `600` and never commit it. Do not change existing renewal configuration unless required.
+Для D установите плагин провайдера, соответствующий вашему методу Certbot (проверьте через `certbot plugins`), используйте DNS-токен с правами только на нужную зону, храните файл с учётными данными с правами `600` и никогда не коммитьте его. Не меняйте существующую конфигурацию продления без необходимости.
 
-## Mount into Nginx
+## Монтирование в Nginx
 
-Mount only the needed `live` and `archive` directories of the certificate, keeping both so the `live` symlinks resolve. Do not mount individual symlink targets.
+Монтируйте только нужные каталоги `live` и `archive` сертификата, сохраняя оба, чтобы символические ссылки в `live` разрешались. Не монтируйте отдельные цели символических ссылок.
 
 ```yaml
     volumes:
@@ -59,11 +59,11 @@ Mount only the needed `live` and `archive` directories of the certificate, keepi
       - /etc/letsencrypt/archive/example.com:/etc/letsencrypt/archive/example.com:ro
 ```
 
-A new certificate lineage needs its own pair of mounts. Single-file bind mounts can keep pointing at the old inode after renewal; directory mounts avoid this.
+Для новой линии сертификатов нужна собственная пара монтирований. Монтирование отдельных файлов может продолжать указывать на старый inode после продления; монтирование каталогов этого избегает.
 
-## Reload after renewal
+## Перезагрузка после продления
 
-Nginx reads certificates at reload. Add a deploy hook:
+Nginx читает сертификаты при перезагрузке. Добавьте deploy-хук:
 
 ```bash
 cat >/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh <<'EOF'
@@ -73,11 +73,11 @@ EOF
 chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 ```
 
-## Verify renewal
+## Проверьте продление
 
 ```bash
 systemctl list-timers | grep -i certbot     # or: crontab -l
 certbot renew --dry-run
 ```
 
-After a real renewal, confirm the served certificate changed (`openssl s_client` command above) and check `-enddate`.
+После реального продления убедитесь, что отдаваемый сертификат изменился (команда `openssl s_client` выше), и проверьте `-enddate`.

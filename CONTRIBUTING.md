@@ -33,4 +33,4 @@ Business behavior (policy, cache consistency, auth lifecycle, renderers, DTO val
 
 ## Pull requests
 
-Keep changes focused, follow the PR template, and keep docs to one canonical page per topic. Never commit real domains, IP addresses, tokens or production configuration; use `example.com` and `203.0.113.0/24`. Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+Keep changes focused, follow the PR template, and keep docs to one canonical page per topic. Docs are bilingual: Russian is the default (`docs/X.md`) and English is `docs/X.en.md`; update both in the same commit. The GitHub Wiki is generated from `docs/` and must never be edited by hand. Never commit real domains, IP addresses, tokens or production configuration; use `example.com` and `203.0.113.0/24`. Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).

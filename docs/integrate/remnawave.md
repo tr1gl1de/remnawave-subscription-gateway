@@ -1,6 +1,6 @@
-# Integrate with Remnawave
+# Интеграция с Remnawave
 
-Put the gateway between Nginx and the Remnawave Subscription Page. Subscription URLs do not change. The gateway runs as its own compose stack and does not touch the Remnawave stack, its database or its Valkey.
+Поставьте шлюз между Nginx и Remnawave Subscription Page. URL подписок не меняются. Шлюз работает как отдельный compose-стек и не затрагивает стек Remnawave, его базу данных и его Valkey.
 
 ```text
 before: client -> Nginx -> Subscription Page :3010
@@ -8,11 +8,11 @@ after:  client -> Nginx -> gateway :3020 -> Subscription Page :3010
                    \-> gateway-api.example.com -> gateway :3021 (/api/v1/ only)
 ```
 
-Assumptions: Nginx runs in host network mode and reaches loopback ports (the reference setup). If your Nginx is on a bridge network, attach it to the gateway's network and use Docker DNS names instead of `127.0.0.1`. See the [reference examples](https://github.com/OWNER/remnawave-subscription-gateway/tree/main/examples/remnawave) (`before/` and `after/`). TLS is covered in [TLS](tls.md).
+Допущения: Nginx работает в режиме host network и обращается к портам на loopback (эталонная конфигурация). Если ваш Nginx находится в bridge-сети, подключите его к сети шлюза и используйте DNS-имена Docker вместо `127.0.0.1`. См. [эталонные примеры](https://github.com/OWNER/remnawave-subscription-gateway/tree/main/examples/remnawave) (`before/` и `after/`). TLS описан в разделе [TLS](tls.md).
 
-Never run `docker compose down -v` on an installation with data: it deletes the volumes.
+Никогда не выполняйте `docker compose down -v` на установке с данными: это удалит тома.
 
-## 1. Discover the network and upstream
+## 1. Определите сеть и апстрим
 
 ```bash
 docker network ls | grep remnawave
@@ -20,21 +20,21 @@ docker inspect remnawave-subscription-page --format '{{json .NetworkSettings.Net
 docker port remnawave-subscription-page
 ```
 
-| You need | Typical value |
+| Что нужно | Типичное значение |
 |---|---|
 | `REMNAWAVE_NETWORK` | `remnawave-network` |
 | `REMNAWAVE_SUBSCRIPTION_URL` | `http://remnawave-subscription-page:3010` |
-| `SUBSCRIPTION_PATH_PREFIX` | same as Remnawave `CUSTOM_SUB_PREFIX`, if set |
+| `SUBSCRIPTION_PATH_PREFIX` | как `CUSTOM_SUB_PREFIX` в Remnawave, если он задан |
 
-## 2. Back up the Nginx config
+## 2. Сделайте резервную копию конфигурации Nginx
 
 ```bash
 cp -a /path/to/remnawave/nginx.conf /path/to/remnawave/nginx.conf.pre-gateway
 ```
 
-## 3. Download the release assets
+## 3. Скачайте файлы релиза
 
-Download `remnawave-subscription-gateway-<tag>.tar.gz` and `SHA256SUMS` from the GitHub release. The bundle holds `docker-compose.yml`, `.env.example`, `nginx/` (including `fail-open.conf` and `fail-closed.conf`) and `openapi/`. No Rust toolchain or clone is needed. Until the first stable release exists, take the same files from `deploy/` in the repository.
+Скачайте `remnawave-subscription-gateway-<tag>.tar.gz` и `SHA256SUMS` из релиза на GitHub. В архиве лежат `docker-compose.yml`, `.env.example`, `nginx/` (включая `fail-open.conf` и `fail-closed.conf`) и `openapi/`. Rust toolchain и клонирование репозитория не нужны. Пока нет первого стабильного релиза, берите те же файлы из `deploy/` в репозитории.
 
 ```bash
 mkdir -p /opt/subscription-gateway && cd /opt/subscription-gateway
@@ -44,25 +44,25 @@ tar -xzf remnawave-subscription-gateway-<tag>.tar.gz --strip-components=1
 cp .env.example .env && chmod 600 .env
 ```
 
-## 4. Generate secrets and edit `.env`
+## 4. Сгенерируйте секреты и отредактируйте `.env`
 
 ```bash
 openssl rand -hex 32   # POSTGRES_PASSWORD
 openssl rand -hex 32   # optional MANAGEMENT_API_TOKEN (bootstrap only)
 ```
 
-Set at least `GATEWAY_IMAGE` (pin a version), `POSTGRES_PASSWORD`, `REMNAWAVE_NETWORK`, `REMNAWAVE_SUBSCRIPTION_URL` and `MANAGEMENT_TRUSTED_HOSTS` (your API domain). `DATABASE_URL` is derived from `POSTGRES_PASSWORD` by the compose file, so the password is stored once. Choose `FAIL_OPEN_ENABLED` (see [step 8](#8-choose-and-apply-the-nginx-config)). Without a bootstrap token, create one after start (step 6).
+Задайте как минимум `GATEWAY_IMAGE` (закрепите версию), `POSTGRES_PASSWORD`, `REMNAWAVE_NETWORK`, `REMNAWAVE_SUBSCRIPTION_URL` и `MANAGEMENT_TRUSTED_HOSTS` (ваш домен API). `DATABASE_URL` выводится compose-файлом из `POSTGRES_PASSWORD`, поэтому пароль хранится в одном месте. Выберите `FAIL_OPEN_ENABLED` (см. [шаг 8](#8-choose-and-apply-the-nginx-config)). Если токена для начальной настройки нет, создайте его после запуска (шаг 6).
 
-## 5. Start the stack
+## 5. Запустите стек
 
 ```bash
 docker compose config -q && docker compose up -d
 docker compose ps
 ```
 
-Migrations run automatically in the background (`AUTO_MIGRATE=true`). The gateway starts even when PostgreSQL or Valkey are not ready yet; do not add `depends_on` for it.
+Миграции выполняются автоматически в фоне (`AUTO_MIGRATE=true`). Шлюз запускается, даже если PostgreSQL или Valkey ещё не готовы; не добавляйте для него `depends_on`.
 
-## 6. Check health
+## 6. Проверьте состояние
 
 ```bash
 curl -fsS http://127.0.0.1:3021/healthz     # liveness
@@ -71,52 +71,52 @@ docker compose exec gateway gateway token:create     # skip if MANAGEMENT_API_TO
 docker compose exec gateway gateway token:status
 ```
 
-`/healthz`, `/readyz` and `/metrics` exist on the management port only and are never published through Nginx. `/readyz` reflects proxy capability, not storage: check its `schemaReady` and `managementReady` fields for storage. While storage is down the gateway serves according to its outage policy and the management API answers `503`.
+`/healthz`, `/readyz` и `/metrics` существуют только на порту управления и никогда не публикуются через Nginx. `/readyz` отражает готовность прокси, а не хранилища: состояние хранилища смотрите в полях `schemaReady` и `managementReady`. Пока хранилище недоступно, шлюз отвечает согласно своей политике при сбоях, а API управления отвечает `503`.
 
-## 7. Test locally before touching Nginx
+## 7. Проверьте локально, прежде чем трогать Nginx
 
-Use a real subscription URL (or a stub) against the gateway port, keeping the original path:
+Обратитесь к порту шлюза с реальным URL подписки (или заглушкой), сохранив исходный путь:
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
   -H 'Host: sub.example.com' http://127.0.0.1:3020/YOUR_SHORT_ID
 ```
 
-You should get the same status and body as through the current Nginx. Do not paste real short IDs into shared logs.
+Вы должны получить тот же статус и то же тело, что и через текущий Nginx. Не вставляйте реальные short ID в общие логи.
 
-## 8. Choose and apply the Nginx config
+## 8. Выберите и примените конфигурацию Nginx { #8-choose-and-apply-the-nginx-config }
 
-| Choice | File | `FAIL_OPEN_ENABLED` to pair |
+| Выбор | Файл | Какое значение `FAIL_OPEN_ENABLED` использовать |
 |---|---|---|
-| Users stay connected during a gateway outage | `nginx/fail-open.conf` | `true` |
-| Blocks are never bypassed | `nginx/fail-closed.conf` | `false` |
+| Пользователи остаются подключёнными при сбое шлюза | `nginx/fail-open.conf` | `true` |
+| Блокировки никогда не обходятся | `nginx/fail-closed.conf` | `false` |
 
-Nginx fallback does not read `FAIL_OPEN_ENABLED`; read [nginx/README.md](https://github.com/OWNER/remnawave-subscription-gateway/blob/main/deploy/nginx/README.md) for the rules (no retry of intentional 503, dropped `444` interception, no management fallback). Merge the `subscription_gateway` / `gateway_management` upstreams and the `sub.*` and `gateway-api.*` servers into your config, keeping your panel blocks, then:
+Резервный маршрут Nginx не читает `FAIL_OPEN_ENABLED`; правила (без повтора намеренного 503, без перехвата `444`, без резервного маршрута для управления) описаны в [nginx/README.md](https://github.com/OWNER/remnawave-subscription-gateway/blob/main/deploy/nginx/README.md). Объедините апстримы `subscription_gateway` / `gateway_management` и серверы `sub.*` и `gateway-api.*` со своей конфигурацией, сохранив блоки панели, затем выполните:
 
 ```bash
 docker exec remnawave-nginx nginx -t && docker exec remnawave-nginx nginx -s reload
 ```
 
-Management gets its own dedicated hostname (`gateway-api.example.com`), served with a certificate that covers it (see [TLS](tls.md)). Restrict it by IP if possible.
+Управление получает собственное выделенное имя хоста (`gateway-api.example.com`), которое обслуживается сертификатом, покрывающим это имя (см. [TLS](tls.md)). По возможности ограничьте доступ по IP.
 
-## 9. Verify block and unblock
+## 9. Проверьте блокировку и разблокировку
 
 ```bash
 API=https://gateway-api.example.com/api/v1
 curl -sS -H "Authorization: Bearer $TOKEN" $API/...   # see the API reference for block/unblock calls
 ```
 
-Block a test device, request its subscription (blocked response, with the marker header unless disabled), unblock it, request again. A change made through the API applies to the next request: the commit invalidates the caches of this single instance. If the Valkey update failed, the 30 s epoch refresh bounds the delay ([Architecture](../contribute/architecture.md#consistency)).
+Заблокируйте тестовое устройство, запросите его подписку (ответ-заглушка, с заголовком-маркером, если он не отключён), разблокируйте устройство и запросите снова. Изменение через API применяется к следующему запросу: коммит сбрасывает кэши этого единственного экземпляра. Если обновление Valkey не удалось, задержку ограничивает обновление эпохи раз в 30 с ([Архитектура](../contribute/architecture.md#consistency)).
 
-## 10. Simulate outages
+## 10. Смоделируйте сбои
 
-| Test | Command | Expect |
+| Проверка | Команда | Ожидаемый результат |
 |---|---|---|
-| Storage down | `docker compose stop postgres valkey` | Fail-open: subscriptions still served. Fail-closed: 503. Both: blocks the gateway already knew stay enforced ([Outage policy](../configure/outage-policy.md)) |
-| Gateway down | `docker compose stop gateway` | Nginx fail-open: served via backup. Nginx fail-closed: 502 |
-| Recover | `docker compose start postgres valkey gateway` | Normal after the breaker cooldown (5 s) |
+| Хранилище недоступно | `docker compose stop postgres valkey` | Fail-open: подписки по-прежнему отдаются. Fail-closed: 503. В обоих режимах: блокировки, которые шлюз уже знал, продолжают действовать ([Политика при сбоях](../configure/outage-policy.md)) |
+| Шлюз недоступен | `docker compose stop gateway` | Nginx fail-open: отдаётся через резервный маршрут. Nginx fail-closed: 502 |
+| Восстановление | `docker compose start postgres valkey gateway` | Нормальная работа после паузы circuit breaker (5 с) |
 
-## 11. Rotate the token
+## 11. Ротация токена
 
 ```bash
 docker compose exec gateway gateway token:rotate
@@ -124,24 +124,24 @@ docker compose exec gateway gateway token:rotate
 docker compose exec gateway gateway token:revoke-previous
 ```
 
-`token:reset` issues a fresh token and invalidates all others; use it if the token leaked. Do not log request paths or `Authorization` headers.
+`token:reset` выдаёт новый токен и аннулирует все остальные; используйте его, если токен утёк. Не логируйте пути запросов и заголовки `Authorization`.
 
-## Upgrade
+## Обновление
 
-Back up PostgreSQL first, then pull. Pending migrations run on start.
+Сначала сделайте резервную копию PostgreSQL, затем выполните pull. Ожидающие миграции выполняются при запуске.
 
 ```bash
 docker compose exec -T postgres pg_dump -U gateway gateway | gzip > gateway-$(date +%F).sql.gz
 docker compose pull && docker compose up -d
 ```
 
-## Rollback
+## Откат
 
-Revert the Nginx change, which restores the old path immediately; the gateway can stay running.
+Верните изменение в Nginx: старый путь восстановится немедленно; шлюз при этом может продолжать работать.
 
 ```bash
 cp -a /path/to/remnawave/nginx.conf.pre-gateway /path/to/remnawave/nginx.conf
 docker exec remnawave-nginx nginx -t && docker exec remnawave-nginx nginx -s reload
 ```
 
-To stop the gateway use `docker compose stop` (not `down -v`).
+Чтобы остановить шлюз, используйте `docker compose stop` (не `down -v`).

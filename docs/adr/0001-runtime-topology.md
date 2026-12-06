@@ -1,60 +1,60 @@
-# ADR 0001: Runtime topology
+# ADR 0001: Топология времени выполнения
 
-**Status:** Accepted (owner decision 2026-12-06)
+**Статус:** Accepted (решение владельца 2026-12-06)
 
-## Context
+## Контекст
 
-The spec requires one Rust process with two isolated listeners:
+Спецификация требует один процесс Rust с двумя изолированными listener:
 
-- subscription listener on port 3020 (hot path)
-- management listener on port 3021
+- listener подписок на порту 3020 (горячий путь)
+- listener управления на порту 3021
 
-Laravel for Rust 0.2.0 has limits that affect this design:
+У Laravel for Rust 0.2.0 есть ограничения, влияющие на этот дизайн:
 
-| Limit | Impact |
+| Ограничение | Влияние |
 |---|---|
-| `Application::serve` binds one address (`SERVER_HOST`/`SERVER_PORT`) | Cannot serve two listeners from the framework alone. |
-| Built on Axum; `Application::into_router()` exists | A router can be reused in a raw Axum server. |
-| `booted` hooks run before the host kind is known (`laravel::foundation::host()` returned `None` in a spike) | Hooks cannot tell `serve` from console commands. |
-| Ticks are interval-based | Unsuitable for a server loop. |
+| `Application::serve` привязывает один адрес (`SERVER_HOST`/`SERVER_PORT`) | Невозможно обслуживать два listener средствами одного фреймворка. |
+| Построен на Axum; существует `Application::into_router()` | Роутер можно переиспользовать в чистом сервере Axum. |
+| Хуки `booted` выполняются до того, как известен тип хоста (`laravel::foundation::host()` вернул `None` в спайке) | Хуки не могут отличить `serve` от консольных команд. |
+| Тики основаны на интервалах | Не подходят для цикла сервера. |
 
-## Decision
+## Решение
 
-`src/main.rs` inspects the command line:
+`src/main.rs` анализирует командную строку:
 
-- **No arguments, or `serve`:**
-  1. Build the Laravel app with `try_create`.
-  2. Install logging.
-  3. Start one Tokio runtime.
-  4. Spawn a lean raw Axum router for the subscription hot path on `SUBSCRIPTION_PORT`.
-  5. Serve the Laravel app (management API, health, metrics) with `Application::serve` on `MANAGEMENT_PORT`. `MANAGEMENT_PORT` maps to the framework's `server.port`, and `BIND_HOST` maps to `server.host`.
-- **Any other argument:** run `Application::run()`, so framework commands (`migrate`, `token:*`) work unchanged.
+- **Без аргументов или `serve`:**
+  1. Собрать приложение Laravel через `try_create`.
+  2. Установить логирование.
+  3. Запустить один рантайм Tokio.
+  4. Запустить лёгкий чистый роутер Axum для горячего пути подписок на `SUBSCRIPTION_PORT`.
+  5. Обслуживать приложение Laravel (API управления, состояние, метрики) через `Application::serve` на `MANAGEMENT_PORT`. `MANAGEMENT_PORT` отображается на `server.port` фреймворка, а `BIND_HOST` — на `server.host`.
+- **Любой другой аргумент:** выполнить `Application::run()`, чтобы команды фреймворка (`migrate`, `token:*`) работали без изменений.
 
-Both listeners share one state: policy engine, caches, settings snapshot, and storage clients.
+Оба listener используют одно состояние: движок политики, кэши, снимок настроек и клиенты хранилищ.
 
-Spike verified on 2026-12-06: both ports answered from one process, and `gateway list` listed the framework commands.
+Спайк проверен 2026-12-06: оба порта отвечали из одного процесса, а `gateway list` перечислил команды фреймворка.
 
-### Migrations
+### Миграции
 
-- Migrations are forward-only Laravel migrations.
-- With `AUTO_MIGRATE=true` (default), the server runs `gateway migrate --force` as a child process in the background, with retry and backoff.
-- Upgrades need only `docker compose pull && docker compose up -d` (owner decision 2026-12-06).
-- The subscription proxy serves immediately. The management API returns `503` until the schema is ready.
-- The framework has no migration lock, so the MVP runs as a single instance.
+- Миграции — это только вперёд идущие миграции Laravel.
+- При `AUTO_MIGRATE=true` (по умолчанию) сервер запускает `gateway migrate --force` как дочерний процесс в фоне, с повторами и задержкой.
+- Для обновления достаточно `docker compose pull && docker compose up -d` (решение владельца 2026-12-06).
+- Прокси подписок обслуживает запросы сразу. API управления возвращает `503`, пока схема не готова.
+- В фреймворке нет блокировки миграций, поэтому MVP работает как единственный экземпляр.
 
-## Consequences
+## Последствия
 
-| Consequence | Detail |
+| Последствие | Подробности |
 |---|---|
-| Graceful shutdown | The subscription listener must stop on the same signal as the management listener. |
-| No Laravel request context on the hot path | Subscription handlers run on raw Axum and do not use Laravel request lifecycle. |
-| Single instance | Only one process may run migrations and serve traffic (MVP). |
+| Плавная остановка | Listener подписок должен останавливаться по тому же сигналу, что и listener управления. |
+| Нет контекста запроса Laravel на горячем пути | Обработчики подписок работают на чистом Axum и не используют жизненный цикл запроса Laravel. |
+| Один экземпляр | Только один процесс может выполнять миграции и обслуживать трафик (MVP). |
 
-## Alternatives considered
+## Рассмотренные альтернативы
 
-| Alternative | Outcome |
+| Альтернатива | Итог |
 |---|---|
-| Two processes (subscription and management split) | Rejected by owner (2026-12-06). The in-process L1 cache must be invalidated immediately on block or unblock. Splitting requires Valkey pub/sub or PostgreSQL polling and leaves a stale window up to the L1 TTL. |
-| Single Laravel `serve` on one address | Rejected. Cannot provide two isolated listeners. |
-| Use `booted` hooks to start the listener | Rejected. Hooks run before the host kind is known, so they cannot separate serve from console commands. |
-| Use framework ticks for the server loop | Rejected. Tick intervals are not suited to a long-running server loop. |
+| Два процесса (разделение подписок и управления) | Отклонена владельцем (2026-12-06). Кэш L1 в процессе должен сбрасываться немедленно при блокировке или разблокировке. Разделение потребовало бы Valkey pub/sub или опроса PostgreSQL и оставило бы окно устаревания до TTL L1. |
+| Один `serve` Laravel на одном адресе | Отклонена. Не может предоставить два изолированных listener. |
+| Использовать хуки `booted` для запуска listener | Отклонена. Хуки выполняются до того, как известен тип хоста, поэтому не могут отделить serve от консольных команд. |
+| Использовать тики фреймворка для цикла сервера | Отклонена. Интервалы тиков не подходят для долгоживущего цикла сервера. |

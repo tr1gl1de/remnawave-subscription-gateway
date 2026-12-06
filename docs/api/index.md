@@ -1,32 +1,32 @@
-# Management API
+# API управления
 
-A separate HTTPS listener (default port `3021`, behind Nginx) for managing blocks. Base URL `https://gateway-api.example.com/api/v1`, JSON with camelCase fields, `Authorization: Bearer <token>` on **every** route. Obtain and rotate tokens as described in [Authentication](authentication.md).
+Отдельный HTTPS-listener (порт по умолчанию `3021`, за Nginx) для управления блокировками. Базовый URL `https://gateway-api.example.com/api/v1`, JSON с полями в camelCase, `Authorization: Bearer <token>` на **каждом** маршруте. Получение и ротация токенов описаны в разделе [Аутентификация](authentication.md).
 
-## Endpoints
+## Эндпоинты
 
-| Method | Path | Success | Purpose |
+| Метод | Путь | Успех | Назначение |
 |---|---|---|---|
-| POST | `/devices/block` | `201` created, `200` updated | Idempotent upsert of a block. |
-| POST | `/devices/unblock` | `200` | Idempotent remove; `removed: false` when there was no block. |
-| POST | `/devices/check` | `200` | Authoritative status from PostgreSQL. |
-| GET | `/devices/blocked` | `200` | Cursor-paginated list, optional `shortId` filter. |
-| POST | `/devices/block/bulk` | `200` | 1–100 blocks, all validated first, one transaction. |
-| POST | `/devices/unblock/bulk` | `200` | 1–100 removals, all validated first, one transaction. |
-| PATCH | `/devices/blocked-response` | `200` | Merge into the override of an existing block (`404` without a block). |
-| DELETE | `/devices/blocked-response` | `200` | Remove the override of an existing block; identity in the JSON body. |
-| GET | `/settings/blocked-response` | `200` | Global layer, effective settings and version (`ETag`). |
-| PATCH | `/settings/blocked-response` | `200` | Merge into the global layer; optional `If-Match`. |
-| POST | `/settings/blocked-response/preview` | `200` | Render a candidate patch; nothing is saved. |
-| GET | `/auth/token` | `200` | Token metadata only. |
-| POST | `/auth/token/rotate` | `200` | Current token only; returns the new token once. |
-| POST | `/auth/token/revoke-previous` | `200` | Current token only. |
-| GET | `/health` | `200` | Sanitized management health (authenticated; the open liveness probe is `/healthz` outside `/api/v1`). |
+| POST | `/devices/block` | `201` создано, `200` обновлено | Идемпотентный upsert блокировки. |
+| POST | `/devices/unblock` | `200` | Идемпотентное удаление; `removed: false`, если блокировки не было. |
+| POST | `/devices/check` | `200` | Авторитетный статус из PostgreSQL. |
+| GET | `/devices/blocked` | `200` | Список с курсорной пагинацией, необязательный фильтр `shortId`. |
+| POST | `/devices/block/bulk` | `200` | 1–100 блокировок, все сначала проверяются, одна транзакция. |
+| POST | `/devices/unblock/bulk` | `200` | 1–100 удалений, все сначала проверяются, одна транзакция. |
+| PATCH | `/devices/blocked-response` | `200` | Слияние в переопределение существующей блокировки (`404` без блокировки). |
+| DELETE | `/devices/blocked-response` | `200` | Удалить переопределение существующей блокировки; идентичность передаётся в JSON-теле. |
+| GET | `/settings/blocked-response` | `200` | Глобальный слой, действующие настройки и версия (`ETag`). |
+| PATCH | `/settings/blocked-response` | `200` | Слияние в глобальный слой; необязательный `If-Match`. |
+| POST | `/settings/blocked-response/preview` | `200` | Отрисовать кандидатный патч; ничего не сохраняется. |
+| GET | `/auth/token` | `200` | Только метаданные токена. |
+| POST | `/auth/token/rotate` | `200` | Только текущий токен; новый токен возвращается один раз. |
+| POST | `/auth/token/revoke-previous` | `200` | Только текущий токен. |
+| GET | `/health` | `200` | Очищенное состояние управления (с аутентификацией; открытая проверка liveness — `/healthz` вне `/api/v1`). |
 
-## Devices
+## Устройства
 
-Identity is `{"shortId": "...", "hwid": "..."}`, matched exactly (never normalized), globally across all subscription domains. `shortId`: 1–128 of letters, digits, `-_.~`. `hwid`: Remnawave's format, 10–64 of letters, digits, `=`, `-`.
+Идентичность — `{"shortId": "...", "hwid": "..."}`, сопоставляется точно (никогда не нормализуется), глобально по всем доменам подписки. `shortId`: 1–128 символов из букв, цифр, `-_.~`. `hwid`: формат Remnawave, 10–64 символов из букв, цифр, `=`, `-`.
 
-### Block
+### Блокировка
 
 ```json
 {
@@ -38,12 +38,12 @@ Identity is `{"shortId": "...", "hwid": "..."}`, matched exactly (never normaliz
 }
 ```
 
-- The request describes the whole block: an omitted optional field is stored as `null` (an update clears it).
-- `reason`: internal, at most 1000 characters, never shown to the device and never written to the audit log.
-- `expiresAt`: RFC 3339 with an offset, must be in the future; stored in UTC with microsecond precision. `null` means permanent.
-- `responseOverride`: a sparse settings layer (see [Placeholder settings](#placeholder-settings)), at most 16 KiB, validated merged over the current global settings. An empty object means no override.
+- Запрос описывает блокировку целиком: пропущенное необязательное поле сохраняется как `null` (при обновлении оно очищается).
+- `reason`: внутреннее поле, не более 1000 символов, никогда не показывается устройству и никогда не записывается в журнал аудита.
+- `expiresAt`: RFC 3339 со смещением, должен быть в будущем; хранится в UTC с точностью до микросекунд. `null` означает бессрочно.
+- `responseOverride`: разреженный слой настроек (см. [Настройки заглушки](#placeholder-settings)), не более 16 КиБ, проверяется в слиянии поверх текущих глобальных настроек. Пустой объект означает отсутствие переопределения.
 
-Response (also returned by `check` and the override endpoints):
+Ответ (его же возвращают `check` и эндпоинты переопределений):
 
 ```json
 {
@@ -60,85 +60,85 @@ Response (also returned by `check` and the override endpoints):
 }
 ```
 
-`blocked` is whether the block is active now: an expired block is reported with its fields and `blocked: false`, and it no longer blocks. `check` for a device without a block returns only `shortId`, `hwid` and `blocked: false`. `unblock` returns `{"shortId", "hwid", "blocked": false, "removed": true|false}`.
+`blocked` показывает, действует ли блокировка сейчас: истёкшая блокировка возвращается со своими полями и `blocked: false` и больше не блокирует. `check` для устройства без блокировки возвращает только `shortId`, `hwid` и `blocked: false`. `unblock` возвращает `{"shortId", "hwid", "blocked": false, "removed": true|false}`.
 
-### List
+### Список
 
-`GET /devices/blocked?limit=50&shortId=synthetic123&cursor=...` returns `{"items": [...], "nextCursor": "..." | null}`. `limit` is 1–100 (default 50). Items are every stored block, expired ones included (`blocked: false`), ordered by creation time and id. The cursor is opaque and stable: pass `nextCursor` back unchanged; blocks added or removed meanwhile never shift a page boundary. An invalid cursor is `400 invalid_cursor`.
+`GET /devices/blocked?limit=50&shortId=synthetic123&cursor=...` возвращает `{"items": [...], "nextCursor": "..." | null}`. `limit` — 1–100 (по умолчанию 50). Элементы — все сохранённые блокировки, включая истёкшие (`blocked: false`), упорядоченные по времени создания и id. Курсор непрозрачен и стабилен: передавайте `nextCursor` обратно без изменений; добавление или удаление блокировок тем временем никогда не сдвигает границу страницы. Неверный курсор даёт `400 invalid_cursor`.
 
-### Bulk
+### Пакетные операции
 
-`{"items": [ ... ]}` with 1–100 block items (or identities for unblock). Every item is validated before anything changes; one invalid item or a repeated device rejects the whole request with `422` and per-item fields (`items[3].hwid`). The batch then commits in one transaction. Responses: `{"items": [...], "created": n, "updated": n}` and `{"items": [...], "removed": n}`, items in request order.
+`{"items": [ ... ]}` с 1–100 элементами блокировок (или идентичностями для разблокировки). Каждый элемент проверяется до каких-либо изменений; один неверный элемент или повторяющееся устройство отклоняет весь запрос с `422` и полями по элементам (`items[3].hwid`). Затем пакет фиксируется в одной транзакции. Ответы: `{"items": [...], "created": n, "updated": n}` и `{"items": [...], "removed": n}`, элементы в порядке запроса.
 
-### Overrides
+### Переопределения
 
-`PATCH /devices/blocked-response` with `{"shortId", "hwid", "responseOverride": {...}}` merges the patch into the stored override with the merge rules below and validates the result. `DELETE /devices/blocked-response` with `{"shortId", "hwid"}` as JSON body removes it. Both answer `404 block_not_found` when the device has no block (an expired block still counts as stored).
+`PATCH /devices/blocked-response` с `{"shortId", "hwid", "responseOverride": {...}}` сливает патч с сохранённым переопределением по правилам слияния ниже и проверяет результат. `DELETE /devices/blocked-response` с `{"shortId", "hwid"}` в JSON-теле удаляет его. Оба отвечают `404 block_not_found`, если у устройства нет блокировки (истёкшая блокировка по-прежнему считается сохранённой).
 
-## Placeholder settings
+## Настройки заглушки { #placeholder-settings }
 
-Resolution order: built-in defaults, then global settings, then per-device override. Patches and layers are merged like this:
+Порядок разрешения: встроенные значения по умолчанию, затем глобальные настройки, затем переопределение для устройства. Патчи и слои сливаются так:
 
-- a missing key inherits;
-- `null` on an optional value (`supportUrl`, `announce.url`, `clients.happ.buttonUrl`, ...) clears it; `null` on a required value (`announce.text`, `placeholderHosts`, ...) removes it from the layer so it inherits again;
-- objects merge recursively, arrays and scalars replace.
+- отсутствующий ключ наследуется;
+- `null` у необязательного значения (`supportUrl`, `announce.url`, `clients.happ.buttonUrl`, ...) очищает его; `null` у обязательного значения (`announce.text`, `placeholderHosts`, ...) убирает его из слоя, и оно снова наследуется;
+- объекты сливаются рекурсивно, массивы и скаляры заменяются.
 
-The merged result is validated as a whole: `https` URLs only, no control characters or header injection, 1–10 placeholder hosts of at most 128 characters, announce at most 200 characters. The global layer is at most 32 KiB, an override 16 KiB.
+Результат слияния проверяется целиком: только `https`-URL, без управляющих символов и инъекции заголовков, 1–10 хостов заглушки не длиннее 128 символов, announce не более 200 символов. Глобальный слой — не более 32 КиБ, переопределение — 16 КиБ.
 
-`GET /settings/blocked-response` returns `{"layer", "effective", "version"}` read from PostgreSQL, with `ETag: "<version>"`. Version `0` means nothing was saved yet (built-in defaults).
+`GET /settings/blocked-response` возвращает `{"layer", "effective", "version"}`, прочитанные из PostgreSQL, с `ETag: "<version>"`. Версия `0` означает, что ничего ещё не сохранено (встроенные значения по умолчанию).
 
-`PATCH /settings/blocked-response` takes a patch. With `If-Match: "<version>"` (also `W/"3"` or a bare `3`), a version that is no longer current is refused with **`409 version_conflict`** and `details.currentVersion`; nothing changes. The gateway uses `409` rather than `412` so that every API error stays within the documented status set. Without `If-Match` the patch applies to whatever is current. After the commit the new settings are installed for the subscription listener.
+`PATCH /settings/blocked-response` принимает патч. С `If-Match: "<version>"` (также `W/"3"` или просто `3`) версия, которая уже не текущая, отклоняется с **`409 version_conflict`** и `details.currentVersion`; ничего не меняется. Шлюз использует `409`, а не `412`, чтобы каждая ошибка API оставалась в рамках документированного набора статусов. Без `If-Match` патч применяется к тому, что актуально. После фиксации новые настройки устанавливаются для listener подписок.
 
-`POST /settings/blocked-response/preview` with `{"patch": {...}, "format": "base64" | "raw" | "xray-json" | "mihomo" | "singbox", "client": "happ" | "incy" | "one-xray" | "other"}` (defaults `base64` and `other`) renders the stored global layer plus the patch without saving it. It returns `{"format", "client", "baseVersion", "headers": [{"name", "value"}], "body"}`, the body as text.
+`POST /settings/blocked-response/preview` с `{"patch": {...}, "format": "base64" | "raw" | "xray-json" | "mihomo" | "singbox", "client": "happ" | "incy" | "one-xray" | "other"}` (по умолчанию `base64` и `other`) отрисовывает сохранённый глобальный слой плюс патч, не сохраняя его. Возвращает `{"format", "client", "baseVersion", "headers": [{"name", "value"}], "body"}`, тело — текстом.
 
-## Errors
+## Ошибки { #errors }
 
-Every error uses one envelope, with `Cache-Control: no-store`:
+Все ошибки используют один конверт, с `Cache-Control: no-store`:
 
 ```json
 {"error": {"code": "validation_failed", "message": "The request is invalid.", "details": {"issues": [{"field": "hwid", "message": "must be 10 to 64 characters: letters, digits, '=', '-'"}]}}}
 ```
 
-Messages name fields but never echo submitted values, tokens, reasons or storage error texts.
+Сообщения называют поля, но никогда не повторяют присланные значения, токены, причины и тексты ошибок хранилища.
 
-| Status | Codes | When |
+| Статус | Коды | Когда |
 |---|---|---|
-| `400` | `invalid_json`, `invalid_body`, `invalid_cursor`, `invalid_if_match` | The body isn't a JSON object, or a cursor / `If-Match` can't be read. |
-| `401` | `unauthorized` (with `WWW-Authenticate: Bearer`) | No bearer token; an unknown, revoked or expired token; or **no token is configured yet** (management disabled until `token:create` or the bootstrap variable). |
-| `403` | `current_token_required` | The previous token (in its grace period) tried to rotate or revoke. |
-| `404` | `block_not_found`, `route_not_found` | No block for an override change; unknown route. |
-| `409` | `version_conflict` | Stale `If-Match` on settings. |
-| `422` | `validation_failed` | Invalid fields; `details.issues` lists each. |
-| `503` | `management_unavailable` | `DATABASE_URL` is unset, or PostgreSQL / the schema / the settings are not ready yet (startup still retrying). |
-| `503` | `storage_unavailable` | A PostgreSQL error on an authoritative read or write, including the per-request token check. The result of a write is then unknown; never a false success. |
+| `400` | `invalid_json`, `invalid_body`, `invalid_cursor`, `invalid_if_match` | Тело не является JSON-объектом, либо курсор / `If-Match` нельзя прочитать. |
+| `401` | `unauthorized` (с `WWW-Authenticate: Bearer`) | Нет bearer-токена; неизвестный, отозванный или истёкший токен; либо **токен ещё не настроен** (управление отключено до `token:create` или переменной начальной настройки). |
+| `403` | `current_token_required` | Предыдущий токен (в льготном периоде) попытался выполнить ротацию или отзыв. |
+| `404` | `block_not_found`, `route_not_found` | Нет блокировки для изменения переопределения; неизвестный маршрут. |
+| `409` | `version_conflict` | Устаревший `If-Match` для настроек. |
+| `422` | `validation_failed` | Неверные поля; `details.issues` перечисляет каждое. |
+| `503` | `management_unavailable` | `DATABASE_URL` не задан, либо PostgreSQL / схема / настройки ещё не готовы (запуск ещё повторяет попытки). |
+| `503` | `storage_unavailable` | Ошибка PostgreSQL при авторитетном чтении или записи, включая проверку токена для каждого запроса. Результат записи тогда неизвестен; никогда не ложный успех. |
 
-Checks run in this order: bearer header present (`401`), management ready (`503`), token checked against PostgreSQL (`503` on storage errors, else `401` if not valid). Errors the framework raises around a handler use the same envelope under `/api/v1`, so no response has another shape:
+Проверки выполняются в таком порядке: наличие bearer-заголовка (`401`), готовность управления (`503`), проверка токена по PostgreSQL (`503` при ошибках хранилища, иначе `401`, если токен недействителен). Ошибки, которые фреймворк выбрасывает вокруг обработчика, используют тот же конверт под `/api/v1`, поэтому ни один ответ не имеет другой формы:
 
-| Status | Code | When |
+| Статус | Код | Когда |
 |---|---|---|
-| `404` | `route_not_found` | Unknown route. |
-| `405` | `method_not_allowed` | Wrong method for a route; the `Allow` header is kept. |
-| `413` | `payload_too_large` | Body over 2 MB (answered before authentication). |
-| `503` | `request_timeout` | The request exceeded the 30 s time limit. |
+| `404` | `route_not_found` | Неизвестный маршрут. |
+| `405` | `method_not_allowed` | Неверный метод для маршрута; заголовок `Allow` сохраняется. |
+| `413` | `payload_too_large` | Тело больше 2 МБ (отвечает до аутентификации). |
+| `503` | `request_timeout` | Запрос превысил лимит времени 30 с. |
 
-Rate limiting (`429`) is left to Nginx.
+Ограничение частоты (`429`) оставлено на Nginx.
 
-## Consistency and retries
+## Согласованность и повторы
 
-Every change commits in one PostgreSQL transaction together with its audit record (operation, SHA-256 digest of the identity, token slot `current`, `previous` or `cli`; never raw reasons or tokens) and a decision-epoch bump, before the response is sent; the in-process cache is invalidated right after the commit. Concurrent changes serialize on the epoch row, so each committed change gets its own, increasing epoch.
+Каждое изменение фиксируется в одной транзакции PostgreSQL вместе с записью аудита (операция, SHA-256-дайджест идентичности, слот токена `current`, `previous` или `cli`; никогда не исходные причины или токены) и увеличением эпохи решений, до отправки ответа; кэш в процессе сбрасывается сразу после фиксации. Параллельные изменения сериализуются по строке эпохи, поэтому каждое зафиксированное изменение получает собственную, возрастающую эпоху.
 
-Repeating an identical block or unblock is safe. Conflicting operations on one device may be reordered if retried, so serialize calls per device on the client. Never blind-retry token rotation.
+Повтор идентичной блокировки или разблокировки безопасен. Конфликтующие операции над одним устройством при повторе могут быть переупорядочены, поэтому сериализуйте вызовы по устройству на стороне клиента. Никогда не повторяйте ротацию токена вслепую.
 
-## OpenAPI reference
+## Справочник OpenAPI { #openapi-reference }
 
-The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. It is produced from the route table and the operation declarations in `src/openapi.rs` and contains exactly the routes under `/api/v1`: no `/healthz`, `/readyz` or `/metrics`. Every operation requires the bearer scheme `bearerAuth` and documents the `401` and `503` error envelope; the description of the document covers pagination (`cursor`, `limit` up to 100), retry semantics, `If-Match`/`409` for settings and the `no-store` rotation responses. `DELETE /devices/blocked-response` has a JSON request body, which `laravel-openapi` 0.2.0 documents on any method.
+Полная схема (идентификаторы операций, DTO, примеры, валидация) — это **генерируемый артефакт**, а не написанный здесь вручную текст. Она создаётся из таблицы маршрутов и объявлений операций в `src/openapi.rs` и содержит ровно маршруты под `/api/v1`: без `/healthz`, `/readyz` и `/metrics`. Каждая операция требует схему bearer `bearerAuth` и документирует конверт ошибок `401` и `503`; описание документа охватывает пагинацию (`cursor`, `limit` до 100), семантику повторов, `If-Match`/`409` для настроек и ответы ротации с `no-store`. У `DELETE /devices/blocked-response` есть JSON-тело запроса, которое `laravel-openapi` 0.2.0 документирует для любого метода.
 
-Export it without PostgreSQL, Valkey, the upstream or secrets:
+Экспортируйте её без PostgreSQL, Valkey, апстрима и секретов:
 
 ```bash
 gateway openapi:export --path openapi.json     # or --stdout
 ./scripts/openapi-export.sh                    # everything below, into dist/openapi/ (git-ignored)
 ```
 
-The script runs the export with an empty environment, converts it to `openapi.yaml`, lints it with Redocly, builds the standalone `index.html`, generates `openapi.d.ts` with `openapi-typescript` and writes `build-info.json` (commit, application version, API version). It needs Node 20 or newer and the npm registry; the tool versions are pinned in the script. CI runs it in the `openapi` job, uploads `dist/openapi` as an artifact and, on pull requests, fails on breaking changes against the target branch's exported document (oasdiff). Each release attaches the same files in the release bundle.
+Скрипт запускает экспорт с пустым окружением, преобразует его в `openapi.yaml`, проверяет линтером Redocly, собирает автономный `index.html`, генерирует `openapi.d.ts` через `openapi-typescript` и записывает `build-info.json` (коммит, версия приложения, версия API). Нужны Node 20 или новее и реестр npm; версии инструментов закреплены в скрипте. CI запускает его в задаче `openapi`, загружает `dist/openapi` как артефакт и в pull request'ах завершается ошибкой при обратно несовместимых изменениях относительно экспортированного документа целевой ветки (oasdiff). Каждый релиз прикладывает те же файлы в релизном архиве.
 
-Interactive docs on a running gateway (`/docs/api`, `/docs/api.json`) are off unless `OPENAPI_UI_ENABLED=true`, and are never served when `APP_ENV=production`. They are registered on the management listener outside `/api/v1`, need no token and are meant for local development behind the loopback-published port; see [Environment](../configure/environment.md).
+Интерактивная документация на работающем шлюзе (`/docs/api`, `/docs/api.json`) выключена, пока не задано `OPENAPI_UI_ENABLED=true`, и никогда не отдаётся при `APP_ENV=production`. Она регистрируется на listener управления вне `/api/v1`, не требует токена и предназначена для локальной разработки за опубликованным на loopback портом; см. [Переменные окружения](../configure/environment.md).

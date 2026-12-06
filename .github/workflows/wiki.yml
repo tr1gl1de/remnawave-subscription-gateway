@@ -1,0 +1,49 @@
+name: Wiki
+
+# The GitHub Wiki is generated from docs/ on the dev branch. Never edit it by hand: edits are overwritten.
+# Prerequisite: the wiki must be enabled and initialized once (create any first page in the web UI),
+# otherwise the wiki repository does not exist yet and the clone below fails.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "scripts/docs-to-wiki.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Generate wiki pages
+        run: python3 -I scripts/docs-to-wiki.py "$RUNNER_TEMP/wiki-out"
+      - name: Publish to the wiki repository
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          find . -mindepth 1 -maxdepth 1 -not -name .git -exec rm -rf {} +
+          cp -a "$RUNNER_TEMP/wiki-out/." .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki is up to date."
+            exit 0
+          fi
+          git commit -m "Sync wiki from docs/ (${GITHUB_SHA::7})"
+          git push origin HEAD

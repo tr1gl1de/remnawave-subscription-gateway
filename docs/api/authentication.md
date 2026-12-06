@@ -1,35 +1,35 @@
-# Authentication
+# Аутентификация
 
-One bearer token authorizes the management API. There are no users, roles or scopes. At most two tokens are valid at once: the current one and, during a grace period after a rotation, the previous one. Only SHA-256 digests are stored, comparison is constant time, and plaintext tokens are shown once and never logged.
+API управления авторизуется одним bearer-токеном. Пользователей, ролей и областей доступа нет. Одновременно действительны не более двух токенов: текущий и, в течение льготного периода после ротации, предыдущий. Хранятся только SHA-256-дайджесты, сравнение выполняется за постоянное время, а открытые токены показываются один раз и никогда не логируются.
 
-Generated tokens are `rsgw_` followed by 32 random bytes from the operating system's CSPRNG written as 64 hex characters (69 characters in all; the prefix lets secret scanners recognize them). The bytes come from the framework (`laravel::crypt::Encrypter::generate_key`, which fills exactly 32 bytes from the OS CSPRNG).
+Сгенерированные токены имеют вид `rsgw_` и следующие за ним 32 случайных байта из CSPRNG операционной системы, записанные как 64 шестнадцатеричных символа (всего 69 символов; префикс позволяет сканерам секретов их распознавать). Байты берутся из фреймворка (`laravel::crypt::Encrypter::generate_key`, который заполняет ровно 32 байта из CSPRNG ОС).
 
-## Bootstrap
+## Начальная настройка
 
-Choose one:
+Выберите один вариант:
 
-1. Set `MANAGEMENT_API_TOKEN` (at least 32 visible ASCII characters, for example from `openssl rand -hex 32`). Once the schema is ready, the server stores it **only if no token state exists**, in one transaction. It never brings back a rotated, revoked or reset token: when state exists the variable is ignored and a warning (without the token) is logged. Remove it from `.env` after the first start.
-2. Leave it empty and create a token locally with `gateway token:create`. Until a token exists every API request gets `401` (management disabled).
+1. Задайте `MANAGEMENT_API_TOKEN` (не менее 32 видимых ASCII-символов, например из `openssl rand -hex 32`). Когда схема готова, сервер сохраняет его **только если состояния токена ещё нет**, в одной транзакции. Он никогда не возвращает ротированный, отозванный или сброшенный токен: если состояние существует, переменная игнорируется, а в лог пишется предупреждение (без токена). Удалите переменную из `.env` после первого запуска.
+2. Оставьте её пустой и создайте токен локально командой `gateway token:create`. Пока токена нет, каждый запрос к API получает `401` (управление отключено).
 
-Restoring the database from an old backup restores its token state too, including tokens you have since rotated away. A database that lost its state is re-initialized by a still-set bootstrap variable. Rotate or reset after such a restore.
+Восстановление базы данных из старой резервной копии восстанавливает и состояние токенов, включая токены, которые вы с тех пор заменили ротацией. База данных, потерявшая состояние, повторно инициализируется всё ещё заданной переменной начальной настройки. После такого восстановления выполните ротацию или сброс.
 
 ## CLI
 
-The commands connect to PostgreSQL themselves (`DATABASE_URL`), so they work whether or not the server is running, and they share the server's service and transactions. Changes apply to the server's next request: the server checks every request against PostgreSQL and caches nothing. Each command accepts `--json`; tokens are printed once, to stdout.
+Команды сами подключаются к PostgreSQL (`DATABASE_URL`), поэтому работают независимо от того, запущен ли сервер, и используют общие с сервером сервис и транзакции. Изменения применяются к следующему запросу сервера: сервер проверяет каждый запрос по PostgreSQL и ничего не кэширует. Каждая команда принимает `--json`; токены выводятся один раз, в stdout.
 
-| Command | Effect |
+| Команда | Действие |
 |---|---|
-| `gateway token:create` | Create the first token. Fails (exit status `1`) when token state already exists. |
-| `gateway token:status` | Metadata only: created and updated times, version, whether a previous token is active and when it expires. |
-| `gateway token:rotate --grace-period 3600` | New current token; the old one stays valid for the grace period (`0` revokes it now, at most `86400`). Any older previous token is revoked. |
-| `gateway token:revoke-previous` | End the grace period now. |
-| `gateway token:reset` | Local admin recovery: immediately revokes the current and previous tokens and issues a new one (also creates state when none exists). Asks for confirmation; without a terminal it aborts unless you pass `--force`. |
+| `gateway token:create` | Создать первый токен. Завершается ошибкой (код выхода `1`), если состояние токенов уже существует. |
+| `gateway token:status` | Только метаданные: время создания и обновления, версия, активен ли предыдущий токен и когда он истекает. |
+| `gateway token:rotate --grace-period 3600` | Новый текущий токен; старый остаётся действительным в течение льготного периода (`0` отзывает его сразу, максимум `86400`). Любой более старый предыдущий токен отзывается. |
+| `gateway token:revoke-previous` | Завершить льготный период немедленно. |
+| `gateway token:reset` | Локальное административное восстановление: немедленно отзывает текущий и предыдущий токены и выдаёт новый (также создаёт состояние, если его нет). Запрашивает подтверждение; без терминала прерывается, если не передать `--force`. |
 
-In Docker: `docker compose exec gateway gateway token:status`.
+В Docker: `docker compose exec gateway gateway token:status`.
 
-## Rotation over the API
+## Ротация через API
 
-`POST /auth/token/rotate` with `{"gracePeriodSeconds": 3600}` (optional body; default `3600`, maximum `86400`, `0` means immediate). The response is sent with `Cache-Control: no-store`:
+`POST /auth/token/rotate` с `{"gracePeriodSeconds": 3600}` (тело необязательно; по умолчанию `3600`, максимум `86400`, `0` означает немедленно). Ответ отправляется с `Cache-Control: no-store`:
 
 ```json
 {
@@ -43,14 +43,14 @@ In Docker: `docker compose exec gateway gateway token:status`.
 }
 ```
 
-`GET /auth/token` returns the same metadata without `token`, plus `callerSlot` (`current` or `previous`). `POST /auth/token/revoke-previous` returns the metadata after revoking.
+`GET /auth/token` возвращает те же метаданные без `token`, плюс `callerSlot` (`current` или `previous`). `POST /auth/token/revoke-previous` возвращает метаданные после отзыва.
 
-Rules:
+Правила:
 
-- Only the **current** token may rotate or call `revoke-previous`; the previous token gets `403 current_token_required`. During the grace period the previous token still works for every other call.
-- Rotations serialize on the token row (`SELECT … FOR UPDATE`), and the caller's token is checked again inside that transaction. Of several concurrent rotations with the same current token exactly one succeeds; the others then hold the previous token (`403`) or, with grace `0`, a revoked one (`401`).
-- Requests already past the token check when a rotation, revoke or reset commits finish under the old authorization; every later request is checked against the new state.
-- Without PostgreSQL, management fails closed: `503`, never access. See [Errors](index.md#errors) for the exact statuses.
-- **Never blind-retry rotation.** If the response was lost, the new token can't be recovered by API; recover locally with `gateway token:reset`.
+- Выполнять ротацию или вызывать `revoke-previous` может только **текущий** токен; предыдущий токен получает `403 current_token_required`. В течение льготного периода предыдущий токен по-прежнему работает для всех остальных вызовов.
+- Ротации сериализуются по строке токена (`SELECT … FOR UPDATE`), и токен вызывающего повторно проверяется внутри этой транзакции. Из нескольких одновременных ротаций с одним и тем же текущим токеном успешна ровно одна; остальные затем держат предыдущий токен (`403`) или, при льготном периоде `0`, отозванный (`401`).
+- Запросы, уже прошедшие проверку токена к моменту фиксации ротации, отзыва или сброса, завершаются под старой авторизацией; каждый последующий запрос проверяется по новому состоянию.
+- Без PostgreSQL управление закрывается при отказе: `503`, но никогда не доступ. Точные статусы см. в разделе [Ошибки](index.md#errors).
+- **Никогда не повторяйте ротацию вслепую.** Если ответ потерян, новый токен нельзя восстановить через API; восстановите доступ локально командой `gateway token:reset`.
 
-Clients: store the new token and switch to it before the grace period ends.
+Клиентам: сохраните новый токен и переключитесь на него до окончания льготного периода.

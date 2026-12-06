@@ -1,37 +1,37 @@
-# Benchmarks
+# Бенчмарки
 
-Measured numbers from one run on a development machine. They compare scenarios with each other on that machine. They are **not** capacity figures, sizing advice or a throughput guarantee, and they say nothing about a production host, a real network or real clients.
+Измеренные значения одного прогона на машине разработчика. Они сравнивают сценарии друг с другом на этой машине. Это **не** данные о ёмкости, не рекомендации по подбору ресурсов и не гарантия пропускной способности, и они ничего не говорят о боевом хосте, реальной сети или реальных клиентах.
 
-The run used the image built before the G15 changes (latency histograms, outage enforcement of known blocks); it was not repeated afterwards.
+Прогон использовал образ, собранный до изменений G15 (гистограммы задержек, принудительное применение известных блокировок при сбое); после этого он не повторялся.
 
-Method, scripts and the full raw report: `scripts/bench.sh`, `bench/k6.js`, `bench/results/2026-12-06.md` (see [Testing](../contribute/testing.md#benchmarks)).
+Методика, скрипты и полный исходный отчёт: `scripts/bench.sh`, `bench/k6.js`, `bench/results/2026-12-06.md` (см. [Тестирование](../contribute/testing.md#benchmarks)).
 
-## Setup
+## Конфигурация
 
 | | |
 |---|---|
-| Machine | WSL2 on Windows, Intel Core i5-12400F (6 cores, 12 threads), 23 GiB RAM, kernel 6.18.33.2-microsoft-standard-WSL2 |
+| Машина | WSL2 на Windows, Intel Core i5-12400F (6 ядер, 12 потоков), 23 GiB RAM, ядро 6.18.33.2-microsoft-standard-WSL2 |
 | Docker | 29.8.1 |
-| Gateway | the release image built from this repository (`rsg:e2e`), default configuration, `FAIL_OPEN_ENABLED=true` |
-| Storage | PostgreSQL 18.6, Valkey 9.1.2 |
-| Upstream | nginx 1.30 serving a fixed 2048-byte body |
-| Load | k6 v2.4.0, constant VUs, 30 s per cell, keep-alive, one run per cell |
+| Шлюз | релизный образ, собранный из этого репозитория (`rsg:e2e`), конфигурация по умолчанию, `FAIL_OPEN_ENABLED=true` |
+| Хранилище | PostgreSQL 18.6, Valkey 9.1.2 |
+| Апстрим | nginx 1.30, отдающий фиксированное тело в 2048 байт |
+| Нагрузка | k6 v2.4.0, постоянное число VU, 30 с на ячейку, keep-alive, один прогон на ячейку |
 
-All containers, including k6, share one network namespace and one machine, so k6, the upstream, PostgreSQL, Valkey and the gateway compete for the same CPUs. Loopback traffic stands in for the network. Every run is a single sample: no repetition, no confidence intervals.
+Все контейнеры, включая k6, делят одно сетевое пространство имён и одну машину, поэтому k6, апстрим, PostgreSQL, Valkey и шлюз конкурируют за одни и те же процессоры. Трафик loopback заменяет сеть. Каждый прогон — одна выборка: без повторов и доверительных интервалов.
 
-Scenarios:
+Сценарии:
 
-- **direct**: k6 straight to the mock upstream (baseline).
-- **warm**: gateway, allowed devices from a pool of 100 HWIDs, so almost every decision is an L1 hit.
-- **cold**: gateway, a unique HWID per request, so every decision is a PostgreSQL lookup (allow results are cached but never reused here).
-- **blocked**: gateway, 100 pre-blocked devices; the placeholder is rendered locally and the upstream is not called.
-- **outage**: PostgreSQL stopped, fail-open: every decision is unknown and the request is proxied.
+- **direct**: k6 напрямую к мок-апстриму (базовая линия).
+- **warm**: шлюз, разрешённые устройства из пула в 100 HWID, поэтому почти каждое решение — попадание в L1.
+- **cold**: шлюз, уникальный HWID на каждый запрос, поэтому каждое решение — запрос в PostgreSQL (результаты «разрешено» кэшируются, но здесь не переиспользуются).
+- **blocked**: шлюз, 100 заранее заблокированных устройств; заглушка формируется локально, апстрим не вызывается.
+- **outage**: PostgreSQL остановлена, fail-open: каждое решение неизвестно, и запрос проксируется.
 
-## Results
+## Результаты
 
-Latency in ms. CPU is the gateway container's `docker stats` value (100% is one core), mean / max of 1-2 s samples. RSS is the maximum sampled.
+Задержка в мс. CPU — значение `docker stats` контейнера шлюза (100% — одно ядро), среднее / максимум по выборкам с интервалом 1-2 с. RSS — максимальное из выборок.
 
-| Scenario | VUs | RPS | p50 | p95 | p99 | Errors | Gateway CPU % | Gateway RSS MiB |
+| Сценарий | VU | RPS | p50 | p95 | p99 | Ошибки | CPU шлюза % | RSS шлюза MiB |
 |---|---|---|---|---|---|---|---|---|
 | direct | 10 | 56786 | 0.11 | 0.23 | 0.35 | 0 | - | - |
 | direct | 50 | 112065 | 0.25 | 1.05 | 2.19 | 0 | - | - |
@@ -49,13 +49,13 @@ Latency in ms. CPU is the gateway container's `docker stats` value (100% is one 
 | outage | 50 | 45990 | 0.95 | 1.75 | 2.60 | 0 | 299 / 353 | 74 |
 | outage | 200 | 48938 | 3.41 | 7.51 | 12.46 | 0 | 347 / 414 | 79 |
 
-"Errors" is the k6 failed-request rate (connection errors and non-2xx/3xx responses). Per-run gateway counters in the raw report confirm what each scenario exercised: warm was almost entirely L1 hits, cold did one PostgreSQL lookup per request with no lookup errors or deadline overruns, and outage produced only unknown decisions, all proxied by fail-open.
+«Ошибки» — доля неудачных запросов k6 (ошибки соединения и ответы не 2xx/3xx). Счётчики шлюза по каждому прогону в исходном отчёте подтверждают, что проверял каждый сценарий: warm — почти целиком попадания в L1, cold — по одному запросу в PostgreSQL на каждый запрос без ошибок поиска и превышений дедлайна, а outage дал только неизвестные решения, все проксированные через fail-open.
 
-## Reading the numbers
+## Как читать числа
 
-- The load generator and the gateway share the CPU, and the gateway container used several cores at the higher loads. The lower gateway rows at 50 and 200 VUs (compared with direct) partly reflect that contention rather than a limit of the gateway alone.
-- Throughput at 200 VUs is not higher than at 50 VUs in any scenario: the machine was saturated, not the gateway proven to scale.
-- Cold lookups are limited by PostgreSQL and the default pool of 5 connections, in a setup where PostgreSQL runs on the same machine. No tuning was tried.
-- Real devices, TLS termination in Nginx, and a real Remnawave subscription page were not part of this measurement.
+- Генератор нагрузки и шлюз делят процессор, а контейнер шлюза при высоких нагрузках использовал несколько ядер. Более низкие значения шлюза при 50 и 200 VU (по сравнению с direct) отчасти отражают эту конкуренцию, а не предел одного лишь шлюза.
+- Пропускная способность при 200 VU ни в одном сценарии не выше, чем при 50 VU: была насыщена машина, а не доказана масштабируемость шлюза.
+- Холодные поиски ограничены PostgreSQL и пулом по умолчанию из 5 соединений, при том что PostgreSQL работает на той же машине. Настройка не пробовалась.
+- Реальные устройства, терминирование TLS в Nginx и настоящая страница подписки Remnawave в это измерение не входили.
 
-To reproduce on your own hardware: `docker build -t rsg:e2e . && scripts/bench.sh`, then compare against your own numbers only.
+Чтобы воспроизвести на своём оборудовании: `docker build -t rsg:e2e . && scripts/bench.sh`, затем сравнивайте только со своими числами.
