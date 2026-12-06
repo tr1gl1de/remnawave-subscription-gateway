@@ -38,8 +38,8 @@ regex, UUID, time), the framework's re-export is used. A separate direct depende
 | `url` | REPLACE | `laravel::http::client::reqwest::Url`, which is `url::Url` re-exported. |
 | `time` | REPLACE | `laravel::time::{Timestamp, SignedDuration}` (Jiff). Serde writes RFC 3339 and reads any RFC 3339 offset. |
 | `uuid` | REPLACE | `laravel::str::Uuid` (re-export of `uuid::Uuid`), and `laravel::str::uuid()` for new IDs. |
-| `getrandom` | REPLACE | `laravel::str::random(64)`, drawn uniformly from 62 letters and digits by the OS CSPRNG (about 381 bits). |
-| `hex` | REMOVE | Replaced by a three-line std formatter, `domain::to_hex`. Token generation no longer needs hex. |
+| `getrandom` | REPLACE | `laravel::crypt::Encrypter::generate_key(Cipher::Aes256Gcm)`: exactly 32 bytes from the OS CSPRNG (G07, see below). |
+| `hex` | REMOVE | Replaced by a three-line std formatter, `domain::to_hex`, also used for token hex. |
 | `regex` | REPLACE | `laravel::validation::regex`, a documented re-export of the regex crate. |
 | `dotenvy` | REMOVE | It was unused. The framework loads `.env` itself. |
 | `tokio` | KEEP | Runtime, timers, `net` and the test macros. The framework doesn't re-export Tokio. |
@@ -149,10 +149,12 @@ New tests run against a loopback mock upstream. They cover:
 - 13 fewer direct dependencies.
 - Compile time rises slightly: the `redis` feature also builds the framework's Redis cache, session
   and queue drivers and `redis` with cluster/TLS features.
-- Generated management tokens are now `rsgw_` followed by 64 letters and digits, instead of 64 hex
-  characters. Entropy rises from 256 to about 381 bits, and stored SHA-256 digests and validation
-  are unchanged. The spec text says "32 random bytes", so **owner sign-off is requested** for this
-  encoding change. Reverting is a one-line change, at the cost of re-adding `getrandom` and `hex`.
+- Generated management tokens are `rsgw_` followed by 32 random bytes as 64 hex characters, as the
+  spec asks. G01 first used `laravel::str::random(64)` (letters and digits); G07 switched to
+  `laravel::crypt::Encrypter::generate_key(Cipher::Aes256Gcm)`, a public framework function that
+  fills exactly 32 bytes from the OS CSPRNG (`getrandom`) and returns them as `base64:...`. The
+  token module decodes them with `base64` (already a dependency) and hex-encodes them with
+  `domain::to_hex`, so no dependency is added. Stored SHA-256 digests and validation are unchanged.
 - Valkey values now serialize timestamps with Jiff (RFC 3339, `Z`). Old entries still parse and are
   epoch-namespaced anyway.
 

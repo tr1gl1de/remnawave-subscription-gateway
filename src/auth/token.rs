@@ -6,15 +6,25 @@ use subtle::ConstantTimeEq;
 /// Prefix of generated tokens, so secret scanners can recognise them.
 pub const TOKEN_PREFIX: &str = "rsgw_";
 
-/// Length of the random part of a generated token.
-pub const TOKEN_RANDOM_CHARS: usize = 64;
+/// Number of random bytes in a generated token.
+pub const TOKEN_RANDOM_BYTES: usize = 32;
 
-/// Generate a token from the operating system's CSPRNG, through `laravel::str::random`.
+/// Generate a token: `rsgw_` followed by 32 random bytes from the operating system's CSPRNG,
+/// written as 64 lowercase hex characters (the same shape as `openssl rand -hex 32`).
 ///
-/// 64 characters drawn uniformly from 62 letters and digits carry about 381 bits of entropy,
-/// more than the 256 bits of the 32 random bytes the API contract asks for.
+/// The bytes come from the framework's `Encrypter::generate_key(Cipher::Aes256Gcm)`, which fills
+/// exactly 32 bytes with `getrandom` (the OS CSPRNG) and returns them as `base64:...`. It panics,
+/// as `laravel::str::random` does, when the operating system can't provide random bytes.
 pub fn generate() -> String {
-    format!("{TOKEN_PREFIX}{}", laravel::str::random(TOKEN_RANDOM_CHARS))
+    use base64::Engine as _;
+    use laravel::crypt::{Cipher, Encrypter};
+
+    let key = Encrypter::generate_key(Cipher::Aes256Gcm);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(key.trim_start_matches("base64:"))
+        .expect("the framework returns a base64 key");
+    assert_eq!(bytes.len(), TOKEN_RANDOM_BYTES, "AES-256 keys are 32 bytes");
+    format!("{TOKEN_PREFIX}{}", crate::domain::to_hex(&bytes))
 }
 
 pub fn hash(token: &str) -> [u8; 32] {
@@ -55,11 +65,11 @@ mod tests {
         let b = generate();
         assert_ne!(a, b);
         assert!(a.starts_with(TOKEN_PREFIX));
-        assert_eq!(a.len(), TOKEN_PREFIX.len() + TOKEN_RANDOM_CHARS);
+        assert_eq!(a.len(), TOKEN_PREFIX.len() + 2 * TOKEN_RANDOM_BYTES);
         assert!(
             a[TOKEN_PREFIX.len()..]
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric())
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         );
         assert!(validate_bootstrap_token(&a).is_ok());
     }
