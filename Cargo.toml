@@ -19,7 +19,7 @@ path = "src/main.rs"
 # HTTP transport (laravel::http::client::reqwest), time (laravel::time), UUIDs and random strings
 # (laravel::str), regex (laravel::validation::regex). See docs/adr/0002-framework-first-dependencies.md.
 laravel-rust = { version = "=0.2.0", default-features = false, features = ["database-postgres", "redis"] }
-laravel-openapi = "=0.2.0"
+laravel-openapi = "=0.3.0"
 tokio = { version = "1", features = ["full"] }
 # No framework equivalent; each is justified in ADR 0002.
 moka = { version = "0.12", features = ["future"] }
