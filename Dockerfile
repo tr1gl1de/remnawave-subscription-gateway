@@ -2,7 +2,7 @@
 # Multi-arch (linux/amd64, linux/arm64):
 #   docker buildx build --platform linux/amd64,linux/arm64 -t IMAGE .
 
-FROM rust:1.99-trixie AS builder
+FROM rust:1.100-trixie AS builder
 WORKDIR /src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake pkg-config \
