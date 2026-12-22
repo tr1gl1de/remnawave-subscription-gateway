@@ -2854,7 +2854,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "laravel-openapi",
  "laravel-rust",
  "moka",
