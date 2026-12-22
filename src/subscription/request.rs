@@ -82,6 +82,38 @@ pub fn classify(
     })
 }
 
+/// A subscription request without a usable HWID, or from a browser: proxied unless the
+/// subscription is locked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anonymous {
+    pub short_id: String,
+    pub format: Option<Format>,
+    pub user_agent: String,
+    pub browser: bool,
+}
+
+/// The subscription a [`Classified::Passthrough`] request asks for, or `None` when it asks for
+/// something else (an asset, another method, the management path).
+pub fn anonymous(
+    config: &GatewayConfig,
+    method: &Method,
+    raw_path: &str,
+    headers: &HeaderMap,
+) -> Option<Anonymous> {
+    if method != Method::GET && method != Method::HEAD {
+        return None;
+    }
+    let prefix = config.subscription_path_prefix.as_deref();
+    let sub = parse_subscription_path(&routable_path(raw_path, prefix)?, prefix)?;
+    let user_agent = joined(headers, header::USER_AGENT.as_str());
+    Some(Anonymous {
+        short_id: sub.short_id,
+        format: sub.format,
+        browser: is_browser(&user_agent),
+        user_agent,
+    })
+}
+
 /// Every value of a header, joined as Node.js joins repeated headers. Non-UTF-8 bytes are
 /// replaced, which can only make a value malformed.
 fn joined(headers: &HeaderMap, name: &str) -> String {

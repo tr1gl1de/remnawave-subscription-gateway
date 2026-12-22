@@ -4,7 +4,7 @@
 //!
 //! Order, once PostgreSQL answers: run migrations in a child process (`AUTO_MIGRATE=true`), check
 //! the schema, bootstrap the management token, load the global blocked-response settings, confirm
-//! the decision epoch. Each step sets its [`Readiness`](super::gateway::Readiness) flag. Before
+//! the decision epoch and load the access policies. Each step sets its [`Readiness`](super::gateway::Readiness) flag. Before
 //! PostgreSQL answers, each attempt still tries to learn the epoch from Valkey, so L2 can serve
 //! during a PostgreSQL outage. After readiness, a slow periodic refresh of settings and epoch
 //! recovers from missed updates.
@@ -414,6 +414,9 @@ impl Startup {
 
         if !self.refresh_epoch().await {
             return Step::Retry("decision epoch not confirmed by PostgreSQL".into());
+        }
+        if !gw.policy.access_loaded() {
+            return Step::Retry("access policies not loaded".into());
         }
         Step::Ready
     }

@@ -11,6 +11,10 @@
 //! - **Unknown** (storage unavailable): proxied when `FAIL_OPEN_ENABLED=true`, otherwise `503`
 //!   with `Cache-Control: no-store` and `Retry-After`. Unknown decisions are never cached.
 //!
+//! A subscription locked by an access policy only serves approved HWIDs. Other devices, and requests
+//! without a usable HWID, get the placeholder, and browsers get a short page. A device block always
+//! wins. Subscriptions that are not locked are not affected.
+//!
 //! The listener has no management routes: `/api/v1/...` is proxied like any other path. Nothing
 //! here logs paths, queries, HWIDs or tokens; outcomes are only counted in low-cardinality metrics.
 
@@ -26,20 +30,24 @@ use laravel::axum::extract::State;
 use laravel::axum::http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};
 use laravel::str::Uuid;
 
+use crate::policy::access::{AccessPolicy, AccessVerdict};
 use crate::policy::{Decision, Outcome};
 use crate::proxy::{ProxyError, plain};
 use crate::render::{ClientFamily, Format, RenderOptions, Rendered, render};
 use crate::services::gateway::Gateway;
 use crate::settings::builtin_defaults;
-pub use request::{Classified, Evaluated, classify};
+pub use request::{Anonymous, Classified, Evaluated, anonymous, classify};
 
 /// Bound on distinct rendered placeholders kept in memory.
 pub const RENDER_CACHE_ENTRIES: u64 = 4_096;
 
+/// The browser page of a locked subscription.
+const LOCK_PAGE: &str = include_str!("lock_page.html");
+
 /// `Retry-After` seconds on a fail-closed `503`.
 pub const RETRY_AFTER_SECONDS: &str = "30";
 
-/// Identity of a rendered placeholder. Blocks without an override share the global entry.
+/// Identity of a rendered placeholder, from a block or an access policy. Those without an override share the global entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RenderKey {
     block: Option<(Uuid, i64)>,
@@ -117,8 +125,7 @@ async fn handle(State(state): State<Arc<Subscription>>, req: Request<Body>) -> R
             if malformed_hwid {
                 gw.metrics.hwid_malformed.inc();
             }
-            gw.metrics.requests_passthrough.inc();
-            return proxy(gw, req, false).await;
+            return state.passthrough(req).await;
         }
         Classified::Evaluate(e) => e,
     };
@@ -127,41 +134,147 @@ async fn handle(State(state): State<Arc<Subscription>>, req: Request<Body>) -> R
     }
     gw.metrics.requests_subscription.inc();
 
-    match gw.policy.decide(&evaluated.key).await {
-        Outcome::Decided(Decision::Allow, _) => {
+    let head = req.method() == Method::HEAD;
+    let key = &evaluated.key;
+    let outcome = gw.policy.decide(key).await;
+    // A device block wins over everything an access policy could say.
+    if let Outcome::Decided(Decision::Block(block), _) = &outcome {
+        gw.metrics.decisions_block.inc();
+        return state
+            .placeholder_response(
+                head,
+                (block.id, block.version, block.response_override.as_ref()),
+                evaluated.format,
+                &evaluated.user_agent,
+            )
+            .await;
+    }
+    let hwid = (!evaluated.malformed_hwid).then_some(key.hwid.as_str());
+    let allowed = matches!(outcome, Outcome::Decided(..));
+    match gw.policy.access(&key.short_id, hwid).await {
+        AccessVerdict::Denied(policy) => {
+            if hwid.is_some() {
+                gw.attempts.record(key, req.headers()).await;
+            }
+            state
+                .locked(head, &policy, evaluated.format, &evaluated.user_agent)
+                .await
+        }
+        AccessVerdict::Open | AccessVerdict::Admitted if allowed => {
             gw.metrics.decisions_allow.inc();
             proxy(gw, req, true).await
         }
-        Outcome::Decided(Decision::Block(block), _) => {
-            gw.metrics.decisions_block.inc();
-            let format = gw.resolver.resolve(evaluated.format, &evaluated.user_agent);
-            let client = ClientFamily::from_user_agent(&evaluated.user_agent);
-            let rendered = state
-                .placeholder(
-                    block.id,
-                    block.version,
-                    block.response_override.as_ref(),
-                    format,
-                    client,
-                )
-                .await;
-            placeholder_response(gw, &rendered, req.method() == Method::HEAD)
+        AccessVerdict::Unknown if allowed && gw.policy.vouched_open(key).await => {
+            gw.metrics.decisions_allow.inc();
+            proxy(gw, req, true).await
         }
-        Outcome::Unknown(_) => {
-            gw.metrics.decisions_unknown.inc();
-            if gw.config.fail_open {
-                gw.metrics.fail_open.inc();
-                proxy(gw, req, true).await
-            } else {
-                gw.metrics.fail_closed.inc();
-                let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable\n");
-                r.headers_mut().insert(
-                    header::RETRY_AFTER,
-                    HeaderValue::from_static(RETRY_AFTER_SECONDS),
-                );
-                r
+        _ => undecided(gw, req, true).await,
+    }
+}
+
+/// Storage could not decide: apply `FAIL_OPEN_ENABLED`.
+async fn undecided(gw: &Gateway, req: Request<Body>, drop_conditionals: bool) -> Response<Body> {
+    gw.metrics.decisions_unknown.inc();
+    if gw.config.fail_open {
+        gw.metrics.fail_open.inc();
+        return proxy(gw, req, drop_conditionals).await;
+    }
+    gw.metrics.fail_closed.inc();
+    let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable\n");
+    r.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from_static(RETRY_AFTER_SECONDS),
+    );
+    r
+}
+
+/// The page a browser gets for a locked subscription. The upstream page is not served: it always
+/// embeds the subscription URL, and the connection keys too when the panel enables them.
+fn lock_page(gw: &Gateway, head: bool) -> Response<Body> {
+    let mut r = Response::new(if head {
+        Body::empty()
+    } else {
+        Body::from(LOCK_PAGE)
+    });
+    let headers = r.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        ),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(LOCK_PAGE.len()));
+    if gw.config.blocked_marker_header {
+        headers.insert("x-device-blocked", HeaderValue::from_static("true"));
+    }
+    r
+}
+
+impl Subscription {
+    /// A request the decision engine doesn't evaluate: proxied unchanged, unless it asks for a
+    /// locked subscription. Otherwise leaving out the HWID would get around the lock.
+    async fn passthrough(&self, req: Request<Body>) -> Response<Body> {
+        let gw = &self.gateway;
+        let Some(sub) = anonymous(&gw.config, req.method(), req.uri().path(), req.headers()) else {
+            gw.metrics.requests_passthrough.inc();
+            return proxy(gw, req, false).await;
+        };
+        let head = req.method() == Method::HEAD;
+        match gw.policy.access(&sub.short_id, None).await {
+            AccessVerdict::Denied(_) if sub.browser => {
+                gw.metrics.decisions_locked.inc();
+                lock_page(gw, head)
+            }
+            AccessVerdict::Denied(policy) => {
+                self.locked(head, &policy, sub.format, &sub.user_agent)
+                    .await
+            }
+            AccessVerdict::Unknown => undecided(gw, req, false).await,
+            verdict => {
+                gw.metrics.requests_passthrough.inc();
+                proxy(gw, req, verdict == AccessVerdict::Admitted).await
             }
         }
+    }
+
+    async fn locked(
+        &self,
+        head: bool,
+        policy: &AccessPolicy,
+        format: Option<Format>,
+        user_agent: &str,
+    ) -> Response<Body> {
+        self.gateway.metrics.decisions_locked.inc();
+        let source = (
+            policy.id,
+            policy.revision,
+            policy.response_override.as_ref(),
+        );
+        self.placeholder_response(head, source, format, user_agent)
+            .await
+    }
+
+    /// Answer with the placeholder of a block or a locked subscription: its ID, version and
+    /// response override.
+    async fn placeholder_response(
+        &self,
+        head: bool,
+        (id, version, response_override): (Uuid, i64, Option<&serde_json::Value>),
+        format: Option<Format>,
+        user_agent: &str,
+    ) -> Response<Body> {
+        let gw = &self.gateway;
+        let format = gw.resolver.resolve(format, user_agent);
+        let client = ClientFamily::from_user_agent(user_agent);
+        let rendered = self
+            .placeholder(id, version, response_override, format, client)
+            .await;
+        placeholder_response(gw, &rendered, head)
     }
 }
 

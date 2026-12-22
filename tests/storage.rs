@@ -6,9 +6,16 @@
 
 use std::time::Duration;
 
+use app::attempts::{Attempt, AttemptStore};
+use app::clock::{Clock, ManualClock};
+use app::config::GatewayConfig;
 use app::domain::DeviceKey;
-use app::policy::{BlockSource, CachedDecision, DecisionCache};
-use app::storage::pg::{BlockInput, Pg};
+use app::policy::access::{AccessPolicy, AccessVerdict, normalize_hwids};
+use app::policy::{
+    BlockSource, CachedDecision, Decision, DecisionCache, DecisionSource, Outcome, PolicyEngine,
+    PolicySettings,
+};
+use app::storage::pg::{AccessPolicyInput, BlockInput, Pg};
 use app::storage::valkey::Valkey;
 use laravel::time::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -366,4 +373,205 @@ async fn policy_decides_through_real_postgres_and_valkey() {
         ),
         "{after:?}"
     );
+}
+
+// ---- access policies and connection attempts ------------------------------------------------
+
+fn policy_input(short_id: &str, revision: i64) -> AccessPolicyInput {
+    AccessPolicyInput {
+        short_id: short_id.into(),
+        locked: true,
+        allowed_hwids: normalize_hwids(vec!["it-device-b".into(), "it-device-a".into()]),
+        enrollment_until: None,
+        revision,
+        response_override: Some(json!({"announce": {"text": "x"}})),
+    }
+}
+
+async fn put_policy(pg: &Pg, input: &AccessPolicyInput) -> AccessPolicy {
+    let mut tx = pg.begin().await.unwrap();
+    let epoch = Pg::bump_epoch(&mut tx).await.unwrap();
+    let policy = Pg::upsert_access_policy(&mut tx, input, epoch, now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    policy
+}
+
+async fn drop_policy(pg: &Pg, short_id: &str) -> bool {
+    let mut tx = pg.begin().await.unwrap();
+    Pg::bump_epoch(&mut tx).await.unwrap();
+    let removed = Pg::delete_access_policy(&mut tx, short_id).await.unwrap();
+    tx.commit().await.unwrap();
+    removed
+}
+
+fn attempt(short_id: &str, hwid: &str, at: Timestamp) -> Attempt {
+    Attempt {
+        key: DeviceKey::new(short_id, hwid),
+        device_model: Some("Synthetic Phone".into()),
+        platform: Some("Android".into()),
+        os_version: None,
+        user_agent: Some("Happ/3.0".into()),
+        at,
+    }
+}
+
+#[tokio::test]
+async fn pg_access_policy_round_trips_and_loads() {
+    let Some(pg) = pg() else { return };
+    let short = key().short_id;
+    let input = AccessPolicyInput {
+        enrollment_until: Some(now()),
+        ..policy_input(&short, 1)
+    };
+    let stored = put_policy(&pg, &input).await;
+    assert!(input.matches(&stored));
+    assert_eq!(stored.allowed_hwids, ["it-device-a", "it-device-b"]);
+    assert_eq!(
+        pg.find_access_policy(&short).await.unwrap(),
+        Some(stored.clone())
+    );
+    let loaded = pg.load_access_policies(None).await.unwrap().unwrap();
+    assert!(loaded.epoch >= stored.epoch);
+    assert!(loaded.locked.contains(&stored));
+
+    // Unlocked: same row, newer epoch, no longer loaded.
+    let unlocked = AccessPolicyInput {
+        locked: false,
+        ..policy_input(&short, 2)
+    };
+    let updated = put_policy(&pg, &unlocked).await;
+    assert_eq!(updated.id, stored.id);
+    assert!(updated.epoch > stored.epoch);
+    let loaded = pg.load_access_policies(None).await.unwrap().unwrap();
+    assert!(loaded.locked.iter().all(|p| p.short_id != short));
+
+    assert!(drop_policy(&pg, &short).await);
+    assert!(!drop_policy(&pg, &short).await);
+    assert_eq!(pg.find_access_policy(&short).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn pg_attempts_are_counted_per_device_and_bounded_per_subscription() {
+    let Some(pg) = pg() else { return };
+    let short = key().short_id;
+    put_policy(&pg, &policy_input(&short, 1)).await;
+    let t0 = now();
+    let at = |s: i64| t0 + SignedDuration::from_secs(s);
+    let hwid = |n: i64| format!("it-stranger-{n:02}");
+    let since = t0 - SignedDuration::from_hours(1);
+    for n in 0..20 {
+        let a = attempt(&short, &hwid(n), at(n));
+        pg.record_attempt(&a).await.unwrap();
+    }
+    // The first device repeats, so the second one is now the oldest.
+    pg.record_attempt(&attempt(&short, &hwid(0), at(30)))
+        .await
+        .unwrap();
+    let items = pg.list_attempts(&short, since).await.unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items[0].hwid, hwid(0));
+    assert_eq!(items[0].attempts, 2);
+    assert_eq!(items[0].first_seen_at, at(0));
+    assert_eq!(items[0].last_seen_at, at(30));
+    assert_eq!(items[0].platform.as_deref(), Some("Android"));
+
+    pg.record_attempt(&attempt(&short, &hwid(20), at(31)))
+        .await
+        .unwrap();
+    let items = pg.list_attempts(&short, since).await.unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items[0].hwid, hwid(20));
+    assert!(items.iter().any(|i| i.hwid == hwid(0)));
+    assert!(items.iter().all(|i| i.hwid != hwid(1)));
+
+    // An approved device is not journaled any more, nor is anything without a locked policy.
+    let approved = attempt(&short, "it-device-a", at(32));
+    pg.record_attempt(&approved).await.unwrap();
+    assert_eq!(pg.list_attempts(&short, since).await.unwrap().len(), 20);
+    assert!(drop_policy(&pg, &short).await);
+    pg.record_attempt(&attempt(&short, &hwid(1), at(33)))
+        .await
+        .unwrap();
+    assert!(pg.list_attempts(&short, since).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pg_old_attempts_are_purged() {
+    let Some(pg) = pg() else { return };
+    let short = key().short_id;
+    put_policy(&pg, &policy_input(&short, 1)).await;
+    // Far in the past, so that other tests' attempts are never purged here.
+    let old = now() - SignedDuration::from_hours(24 * 400);
+    let kept = old + SignedDuration::from_hours(1);
+    for (hwid, at) in [("it-stranger-1", old), ("it-stranger-2", kept)] {
+        pg.record_attempt(&attempt(&short, hwid, at)).await.unwrap();
+    }
+    pg.purge_attempts(kept).await.unwrap();
+    let items = pg.list_attempts(&short, old).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].hwid, "it-stranger-2");
+    drop_policy(&pg, &short).await;
+}
+
+/// The window's end is honoured with real stores although the "no block" decision is cached in
+/// both L1 and L2, and without any API call.
+#[tokio::test]
+async fn an_enrollment_window_ends_with_real_caches() {
+    let (Some(pg), Some(valkey)) = (pg(), valkey()) else {
+        return;
+    };
+    let valkey = std::sync::Arc::new(valkey);
+    let clock = std::sync::Arc::new(ManualClock::new(now()));
+    let engine = PolicyEngine::new(
+        PolicySettings {
+            database_timeout: Duration::from_secs(5),
+            valkey_timeout: Duration::from_secs(1),
+            lookup_deadline: Duration::from_secs(10),
+            ..PolicySettings::from_config(&GatewayConfig::for_tests("http://127.0.0.1:9"))
+        },
+        clock.clone(),
+        Some(std::sync::Arc::new(pg.clone())),
+        Some(valkey.clone()),
+        Default::default(),
+    );
+    engine.refresh_epoch().await.unwrap();
+    let k = key();
+    let until = clock.now() + SignedDuration::from_secs(2);
+    let policy = put_policy(
+        &pg,
+        &AccessPolicyInput {
+            enrollment_until: Some(until),
+            ..policy_input(&k.short_id, 1)
+        },
+    )
+    .await;
+    let epoch = policy.epoch;
+    engine
+        .access_committed(epoch, &k.short_id, Some(policy))
+        .await;
+    // Put the allow where a gateway without this policy would have left it.
+    let allow = CachedDecision { block: None };
+    let ttl = Duration::from_secs(60);
+    let known = engine.epoch().get().unwrap();
+    valkey
+        .put(known, &k.digest_hex(), &allow, ttl)
+        .await
+        .unwrap();
+    for source in [DecisionSource::L2, DecisionSource::L1] {
+        let decided = engine.decide(&k).await;
+        assert_eq!(decided, Outcome::Decided(Decision::Allow, source));
+        let verdict = engine.access(&k.short_id, Some(&k.hwid)).await;
+        assert_eq!(verdict, AccessVerdict::Admitted);
+    }
+    clock.advance(Duration::from_secs(2));
+    let decided = engine.decide(&k).await;
+    assert_eq!(
+        decided,
+        Outcome::Decided(Decision::Allow, DecisionSource::L1)
+    );
+    let verdict = engine.access(&k.short_id, Some(&k.hwid)).await;
+    assert!(matches!(verdict, AccessVerdict::Denied(_)));
+    drop_policy(&pg, &k.short_id).await;
 }

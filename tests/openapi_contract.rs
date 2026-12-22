@@ -75,7 +75,7 @@ fn the_document_has_exactly_the_registered_api_routes() {
         registered(),
         "operations and routes under {PREFIX} differ"
     );
-    assert_eq!(registered().len(), 15);
+    assert_eq!(registered().len(), 20);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn operation_ids_are_unique_stable_and_described() {
         );
         assert_eq!(op["tags"].as_array().map(Vec::len), Some(1), "{name}");
     }
-    assert_eq!(ids.len(), 15);
+    assert_eq!(ids.len(), 20);
 }
 
 #[test]

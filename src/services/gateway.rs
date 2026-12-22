@@ -11,6 +11,7 @@ use laravel::db::DatabaseManager;
 use laravel::prelude::*;
 use laravel::redis::RedisManager;
 
+use crate::attempts::{AttemptJournal, QUEUE_CAPACITY};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{ConfigErrors, GatewayConfig};
 use crate::metrics::Metrics;
@@ -59,6 +60,8 @@ pub struct Gateway {
     pub resolver: Arc<Resolver>,
     pub upstream: Arc<Upstream>,
     pub readiness: Arc<Readiness>,
+    /// Connection attempts refused by locked subscriptions.
+    pub attempts: Arc<AttemptJournal>,
 }
 
 impl Gateway {
@@ -90,6 +93,11 @@ impl Gateway {
             Resolver::with_rules(&config.client_format_rules)
                 .expect("CLIENT_FORMAT_RULES validated with the configuration"),
         );
+        let attempts = Arc::new(AttemptJournal::new(
+            QUEUE_CAPACITY,
+            Arc::clone(&clock),
+            Arc::clone(&metrics),
+        ));
         Self {
             config: Arc::new(config),
             clock,
@@ -101,6 +109,7 @@ impl Gateway {
             resolver,
             upstream,
             readiness: Arc::new(Readiness::default()),
+            attempts,
         }
     }
 }

@@ -17,7 +17,9 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
+use crate::attempts::{Attempt, AttemptStore, MAX_PER_SUBSCRIPTION};
 use crate::domain::{ActiveBlock, BlockRecord, DeviceKey};
+use crate::policy::access::{AccessFingerprint, AccessPolicy, AccessSnapshot};
 use crate::policy::{BlockSource, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +65,42 @@ pub struct BlockInput {
     pub response_override: Option<Value>,
 }
 
+/// Input for replacing an access policy.
+#[derive(Debug, Clone)]
+pub struct AccessPolicyInput {
+    pub short_id: String,
+    pub locked: bool,
+    /// Sorted and without duplicates.
+    pub allowed_hwids: Vec<String>,
+    pub enrollment_until: Option<Timestamp>,
+    pub revision: i64,
+    pub response_override: Option<Value>,
+}
+
+impl AccessPolicyInput {
+    /// Whether `stored` already has this content.
+    pub fn matches(&self, stored: &AccessPolicy) -> bool {
+        self.locked == stored.locked
+            && self.allowed_hwids == stored.allowed_hwids
+            && self.enrollment_until == stored.enrollment_until
+            && self.response_override == stored.response_override
+    }
+}
+
+/// A journaled connection attempt, as the management API returns it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptRecord {
+    pub hwid: String,
+    pub device_model: Option<String>,
+    pub platform: Option<String>,
+    pub os_version: Option<String>,
+    pub user_agent: Option<String>,
+    pub attempts: i64,
+    pub first_seen_at: Timestamp,
+    pub last_seen_at: Timestamp,
+}
+
 #[derive(Debug, Clone)]
 pub struct Page {
     pub items: Vec<BlockRecord>,
@@ -91,6 +129,27 @@ fn block_from_row(row: &AnyRow) -> laravel::Result<BlockRecord> {
         updated_at: row.try_get("updated_at")?,
         version: row.try_get("version")?,
     })
+}
+
+fn policy_from_row(row: &AnyRow) -> laravel::Result<AccessPolicy> {
+    let allowed: Value = row.try_get("allowed_hwids")?;
+    Ok(AccessPolicy {
+        id: row.try_get("id")?,
+        short_id: row.try_get("short_id")?,
+        locked: row.try_get("locked")?,
+        allowed_hwids: serde_json::from_value(allowed)
+            .map_err(|_| laravel::Error::msg("allowed_hwids is not a list of strings"))?,
+        enrollment_until: row.try_get("enrollment_until")?,
+        revision: row.try_get("revision")?,
+        response_override: row.try_get("response_override")?,
+        epoch: u64::try_from(row.try_get::<i64>("epoch")?).unwrap_or(0),
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn policies(row: Option<AnyRow>) -> Result<Option<AccessPolicy>, DbError> {
+    Ok(row.as_ref().map(policy_from_row).transpose()?)
 }
 
 fn auth_from_row(row: &AnyRow) -> laravel::Result<AuthRow> {
@@ -167,12 +226,13 @@ impl Pg {
         let n = db::query!(
             self.conn,
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() \
-             AND table_name IN ('blocked_devices','app_settings','audit_logs','management_auth','gateway_state')"
+             AND table_name IN ('blocked_devices','app_settings','audit_logs','management_auth','gateway_state',\
+             'subscription_access_policies','subscription_access_attempts')"
         )
         .scalar::<i64>()
         .await?
         .unwrap_or(0);
-        if n != 5 {
+        if n != 7 {
             return Ok(false);
         }
         let seeded = db::query!(self.conn, "SELECT 1 FROM gateway_state WHERE id = 1")
@@ -334,6 +394,190 @@ impl Pg {
             None
         };
         Ok(Page { items, next_cursor })
+    }
+
+    // ---- access policies -----------------------------------------------------------------
+
+    pub async fn get_access_policy(&self, short_id: &str) -> Result<Option<AccessPolicy>, DbError> {
+        policies(
+            db::query!(
+                self.conn,
+                "SELECT * FROM subscription_access_policies WHERE short_id = {short_id}"
+            )
+            .select_one()
+            .await?,
+        )
+    }
+
+    pub async fn lock_access_policy(
+        tx: &mut Tx,
+        short_id: &str,
+    ) -> Result<Option<AccessPolicy>, DbError> {
+        policies(
+            db::query!(
+                tx,
+                "SELECT * FROM subscription_access_policies WHERE short_id = {short_id} FOR UPDATE"
+            )
+            .select_one()
+            .await?,
+        )
+    }
+
+    /// Replace the policy. The caller checked the revision under the row lock.
+    pub async fn upsert_access_policy(
+        tx: &mut Tx,
+        input: &AccessPolicyInput,
+        epoch: u64,
+        now: Timestamp,
+    ) -> Result<AccessPolicy, DbError> {
+        let id = laravel::str::uuid();
+        let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let allowed = Value::from(input.allowed_hwids.clone());
+        let (short_id, locked, enrollment_until, revision, response_override) = (
+            &input.short_id,
+            input.locked,
+            input.enrollment_until,
+            input.revision,
+            &input.response_override,
+        );
+        policies(
+            db::query!(
+                tx,
+                "INSERT INTO subscription_access_policies \
+                   (id, short_id, locked, allowed_hwids, enrollment_until, revision, response_override, epoch, created_at, updated_at) \
+                 VALUES ({id}, {short_id}, {locked}, {allowed}, {enrollment_until}, {revision}, {response_override}, {epoch}, {now}, {now}) \
+                 ON CONFLICT (short_id) DO UPDATE SET locked = EXCLUDED.locked, allowed_hwids = EXCLUDED.allowed_hwids, \
+                   enrollment_until = EXCLUDED.enrollment_until, revision = EXCLUDED.revision, \
+                   response_override = EXCLUDED.response_override, epoch = EXCLUDED.epoch, updated_at = EXCLUDED.updated_at \
+                 RETURNING *"
+            )
+            .insert_returning()
+            .await?,
+        )?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Remove the policy and its attempts. The policy goes first: it waits for a journal write in
+    /// progress, whose attempt is then removed too.
+    pub async fn delete_access_policy(tx: &mut Tx, short_id: &str) -> Result<bool, DbError> {
+        let r = db::query!(
+            tx,
+            "DELETE FROM subscription_access_policies WHERE short_id = {short_id}"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            tx,
+            "DELETE FROM subscription_access_attempts WHERE short_id = {short_id}"
+        )
+        .delete()
+        .await?;
+        Ok(r > 0)
+    }
+
+    // ---- connection attempts -------------------------------------------------------------
+
+    /// Attempts seen since `since`, most recent first.
+    pub async fn list_attempts(
+        &self,
+        short_id: &str,
+        since: Timestamp,
+    ) -> Result<Vec<AttemptRecord>, DbError> {
+        let rows = db::query!(
+            self.conn,
+            "SELECT hwid, device_model, platform, os_version, user_agent, attempts, first_seen_at, last_seen_at \
+             FROM subscription_access_attempts WHERE short_id = {short_id} AND last_seen_at >= {since} \
+             ORDER BY last_seen_at DESC, id DESC"
+        )
+        .select()
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                Ok(AttemptRecord {
+                    hwid: r.try_get("hwid")?,
+                    device_model: r.try_get("device_model")?,
+                    platform: r.try_get("platform")?,
+                    os_version: r.try_get("os_version")?,
+                    user_agent: r.try_get("user_agent")?,
+                    attempts: r.try_get("attempts")?,
+                    first_seen_at: r.try_get("first_seen_at")?,
+                    last_seen_at: r.try_get("last_seen_at")?,
+                })
+            })
+            .collect::<laravel::Result<Vec<_>>>()?)
+    }
+
+    /// Remove the attempts of one device, or of every device. Returns how many devices.
+    pub async fn delete_attempts(
+        &self,
+        short_id: &str,
+        hwid: Option<&str>,
+    ) -> Result<u64, DbError> {
+        let r = db::query!(
+            self.conn,
+            "DELETE FROM subscription_access_attempts \
+             WHERE short_id = {short_id} AND ({hwid}::text IS NULL OR hwid = {hwid})"
+        )
+        .delete()
+        .await?;
+        Ok(r)
+    }
+
+    async fn write_attempt(&self, attempt: &Attempt) -> Result<(), DbError> {
+        let (short_id, hwid) = (&attempt.key.short_id, &attempt.key.hwid);
+        let (model, platform, os, agent) = (
+            &attempt.device_model,
+            &attempt.platform,
+            &attempt.os_version,
+            &attempt.user_agent,
+        );
+        let at = attempt.at;
+        let mut tx = self.begin().await?;
+        // The policy row serializes writers of one subscription. The policy may have been removed
+        // or changed since the request was refused: then there is nothing left to journal.
+        let refused = db::query!(
+            tx,
+            "SELECT 1 FROM subscription_access_policies \
+             WHERE short_id = {short_id} AND locked AND NOT (allowed_hwids @> to_jsonb({hwid}::text)) FOR UPDATE"
+        )
+        .select_one()
+        .await?;
+        if refused.is_none() {
+            return Ok(());
+        }
+        db::query!(
+            tx,
+            "INSERT INTO subscription_access_attempts \
+               (short_id, hwid, device_model, platform, os_version, user_agent, attempts, first_seen_at, last_seen_at) \
+             VALUES ({short_id}, {hwid}, {model}, {platform}, {os}, {agent}, 1, {at}, {at}) \
+             ON CONFLICT (short_id, hwid) DO UPDATE SET device_model = EXCLUDED.device_model, \
+               platform = EXCLUDED.platform, os_version = EXCLUDED.os_version, user_agent = EXCLUDED.user_agent, \
+               attempts = subscription_access_attempts.attempts + 1, last_seen_at = EXCLUDED.last_seen_at"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "DELETE FROM subscription_access_attempts WHERE id IN (\
+               SELECT id FROM subscription_access_attempts WHERE short_id = {short_id} \
+               ORDER BY last_seen_at DESC, id DESC OFFSET {MAX_PER_SUBSCRIPTION})"
+        )
+        .delete()
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The access tables don't exist before their migration ran, so no policy can exist either.
+    async fn access_table_missing(&self) -> bool {
+        db::query!(
+            self.conn,
+            "SELECT to_regclass('subscription_access_policies') IS NULL"
+        )
+        .scalar::<bool>()
+        .await
+        .is_ok_and(|missing| missing == Some(true))
     }
 
     // ---- settings ------------------------------------------------------------------------
@@ -502,6 +746,84 @@ impl BlockSource for Pg {
         .map_err(unavailable)?
         .ok_or_else(|| StoreError::Unavailable("gateway_state is not seeded".into()))?;
         Ok(u64::try_from(e).unwrap_or(0))
+    }
+
+    async fn find_access_policy(&self, short_id: &str) -> Result<Option<AccessPolicy>, StoreError> {
+        match self.get_access_policy(short_id).await {
+            Ok(policy) => Ok(policy),
+            Err(_) if self.access_table_missing().await => Ok(None),
+            Err(e) => Err(StoreError::Unavailable(e.to_string())),
+        }
+    }
+
+    async fn load_access_policies(
+        &self,
+        known: Option<AccessFingerprint>,
+    ) -> Result<Option<AccessSnapshot>, StoreError> {
+        let row = db::query!(
+            self.conn,
+            "SELECT coalesce(max(epoch), 0) AS max_epoch, count(*) AS policies FROM subscription_access_policies"
+        )
+        .select_one()
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| StoreError::Unavailable("no aggregate row".into()))?;
+        let fingerprint = AccessFingerprint {
+            max_epoch: row.try_get("max_epoch").map_err(unavailable)?,
+            count: row.try_get("policies").map_err(unavailable)?,
+        };
+        if known == Some(fingerprint) {
+            return Ok(None);
+        }
+        // One statement, so the policies and the epoch come from the same snapshot. The
+        // fingerprint may be older: that only costs one more reload.
+        let rows = db::query!(
+            self.conn,
+            "SELECT s.decision_epoch, p.* FROM gateway_state s \
+             LEFT JOIN subscription_access_policies p ON p.locked WHERE s.id = 1"
+        )
+        .select()
+        .await
+        .map_err(unavailable)?;
+        let Some(first) = rows.first() else {
+            return Err(StoreError::Unavailable(
+                "gateway_state is not seeded".into(),
+            ));
+        };
+        let epoch: i64 = first.try_get("decision_epoch").map_err(unavailable)?;
+        let mut locked = Vec::with_capacity(rows.len());
+        for row in &rows {
+            // The single all-null row of the outer join when nothing is locked.
+            let id: Option<Uuid> = row.try_get("id").map_err(unavailable)?;
+            if id.is_some() {
+                locked.push(policy_from_row(row).map_err(unavailable)?);
+            }
+        }
+        Ok(Some(AccessSnapshot {
+            epoch: u64::try_from(epoch).unwrap_or(0),
+            fingerprint,
+            locked,
+        }))
+    }
+}
+
+#[async_trait]
+impl AttemptStore for Pg {
+    async fn record_attempt(&self, attempt: &Attempt) -> Result<(), StoreError> {
+        self.write_attempt(attempt)
+            .await
+            .map_err(|e| StoreError::Unavailable(e.to_string()))
+    }
+
+    async fn purge_attempts(&self, before: Timestamp) -> Result<(), StoreError> {
+        db::query!(
+            self.conn,
+            "DELETE FROM subscription_access_attempts WHERE last_seen_at < {before}"
+        )
+        .delete()
+        .await
+        .map_err(unavailable)?;
+        Ok(())
     }
 }
 
