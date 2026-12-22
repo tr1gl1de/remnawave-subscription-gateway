@@ -1,6 +1,6 @@
 # Management API
 
-A separate HTTPS listener (default port `3021`, behind Nginx) for managing blocks. Base URL `https://gateway-api.example.com/api/v1`, JSON with camelCase fields, `Authorization: Bearer <token>` on **every** route. Obtain and rotate tokens as described in [Authentication](authentication.md).
+A separate HTTPS listener (default port `3021`, behind Nginx) for managing blocks and access policies. Base URL `https://gateway-api.example.com/api/v1`, JSON with camelCase fields, `Authorization: Bearer <token>` on **every** route. Obtain and rotate tokens as described in [Authentication](authentication.md).
 
 ## Endpoints
 
@@ -14,6 +14,11 @@ A separate HTTPS listener (default port `3021`, behind Nginx) for managing block
 | POST | `/devices/unblock/bulk` | `200` | 1–100 removals, all validated first, one transaction. |
 | PATCH | `/devices/blocked-response` | `200` | Merge into the override of an existing block (`404` without a block). |
 | DELETE | `/devices/blocked-response` | `200` | Remove the override of an existing block; identity in the JSON body. |
+| PUT | `/subscriptions/access-policy` | `200` | Replace the access policy of a subscription (`409` on a stale `revision`). |
+| GET | `/subscriptions/access-policy?shortId=` | `200` | The stored policy (`404` without one). |
+| DELETE | `/subscriptions/access-policy` | `200` | Idempotent remove of the policy and its attempts; `shortId` in the JSON body. |
+| GET | `/subscriptions/access-attempts?shortId=` | `200` | Devices a locked subscription refused, most recent first. |
+| DELETE | `/subscriptions/access-attempts` | `200` | Remove the attempts of one device or of all; identity in the JSON body. |
 | GET | `/settings/blocked-response` | `200` | Global layer, effective settings and version (`ETag`). |
 | PATCH | `/settings/blocked-response` | `200` | Merge into the global layer; optional `If-Match`. |
 | POST | `/settings/blocked-response/preview` | `200` | Render a candidate patch; nothing is saved. |
@@ -74,6 +79,50 @@ Response (also returned by `check` and the override endpoints):
 
 `PATCH /devices/blocked-response` with `{"shortId", "hwid", "responseOverride": {...}}` merges the patch into the stored override with the merge rules below and validates the result. `DELETE /devices/blocked-response` with `{"shortId", "hwid"}` as JSON body removes it. Both answer `404 block_not_found` when the device has no block (an expired block still counts as stored).
 
+## Access policies { #access-policies }
+
+An access policy locks a subscription: only approved HWIDs get the real nodes. A subscription without a policy, or with `locked: false`, behaves as usual. For each subscription request the first matching rule decides:
+
+1. The device has an active [block](#devices): the block's placeholder. A block wins over everything below.
+2. No policy, or `locked: false`: as without this feature.
+3. `enrollmentUntil` is in the future (the enrollment window is open): the request passes.
+4. The HWID is in `allowedHwids`: the request passes.
+5. Otherwise the device gets a placeholder (HTTP 200) with the policy's `responseOverride`, the upstream is not called, and the attempt is journaled.
+
+A locked subscription outside the window also refuses requests **without a usable HWID** (missing, malformed or repeated `x-hwid`) with the same placeholder, but doesn't journal them. Browsers get a short HTML page instead of the subscription page, see [Compatibility](../compatibility.md#remnawave).
+
+`PUT /subscriptions/access-policy` replaces the whole policy:
+
+```json
+{
+  "shortId": "synthetic123",
+  "locked": true,
+  "allowedHwids": ["synthetic-device-01"],
+  "enrollmentUntil": null,
+  "revision": 7,
+  "responseOverride": {"announce": {"text": "New devices are turned off"}}
+}
+```
+
+- `allowedHwids`: at most 200, stored sorted and without repeats.
+- `enrollmentUntil`: RFC 3339 with an offset; `null`, omitted or in the past means no window. It ends by itself, without another request.
+- `revision`: an integer from 0 that the client increases with every change. Lower than the stored one, or equal with other content, is refused with `409 revision_conflict` and `details.currentRevision`, and nothing changes. An identical request is `200` and changes nothing.
+- `responseOverride`: a settings layer as for [blocks](#block). Set at least `announce.text` and `placeholderHosts`: without an override the device sees the global settings, whose built-in text says the device is blocked.
+
+The response, also of `GET`, has the same fields plus `createdAt` and `updatedAt`. `GET` without a policy is `404 policy_not_found`. `DELETE` with `{"shortId"}` returns `{"shortId", "removed": true|false}`; it forgets the revision too, so a delayed older `PUT` would create the policy again.
+
+### Connection attempts
+
+`GET /subscriptions/access-attempts?shortId=synthetic123`:
+
+```json
+{"items": [{"hwid": "synthetic-device-02", "deviceModel": "Synthetic Phone", "platform": "Android", "osVersion": "16", "userAgent": "Happ/3.0", "attempts": 3, "firstSeenAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:05:00Z"}]}
+```
+
+One entry per device, at most 20 per subscription: a new device replaces the one seen longest ago. Entries are deleted 30 days after the last attempt. Repeats of a device count at most once a minute. Everything except the counters is reported by the device; control characters are removed and long values are cut, but treat the text as untrusted. The journal is written in the background and is best effort: attempts are lost while PostgreSQL is down or the queue is full (see [metrics](../operate/health.md)).
+
+`DELETE /subscriptions/access-attempts` with `{"shortId", "hwid"}` removes one device, with `{"shortId"}` all of them, and returns `{"shortId", "removed": n}`. Approving a device in the policy doesn't remove its entry.
+
 ## Placeholder settings
 
 Resolution order: built-in defaults, then global settings, then per-device override. Patches and layers are merged like this:
@@ -105,8 +154,9 @@ Messages name fields but never echo submitted values, tokens, reasons or storage
 | `400` | `invalid_json`, `invalid_body`, `invalid_cursor`, `invalid_if_match` | The body isn't a JSON object, or a cursor / `If-Match` can't be read. |
 | `401` | `unauthorized` (with `WWW-Authenticate: Bearer`) | No bearer token; an unknown, revoked or expired token; or **no token is configured yet** (management disabled until `token:create` or the bootstrap variable). |
 | `403` | `current_token_required` | The previous token (in its grace period) tried to rotate or revoke. |
-| `404` | `block_not_found`, `route_not_found` | No block for an override change; unknown route. |
+| `404` | `block_not_found`, `policy_not_found`, `route_not_found` | No block for an override change; no access policy; unknown route. |
 | `409` | `version_conflict` | Stale `If-Match` on settings. |
+| `409` | `revision_conflict` | Stale or reused `revision` of an access policy. |
 | `422` | `validation_failed` | Invalid fields; `details.issues` lists each. |
 | `503` | `management_unavailable` | `DATABASE_URL` is unset, or PostgreSQL / the schema / the settings are not ready yet (startup still retrying). |
 | `503` | `storage_unavailable` | A PostgreSQL error on an authoritative read or write, including the per-request token check. The result of a write is then unknown; never a false success. |
@@ -126,13 +176,13 @@ Rate limiting (`429`) is left to Nginx.
 
 Every change commits in one PostgreSQL transaction together with its audit record (operation, SHA-256 digest of the identity, token slot `current`, `previous` or `cli`; never raw reasons or tokens) and a decision-epoch bump, before the response is sent; the in-process cache is invalidated right after the commit. Concurrent changes serialize on the epoch row, so each committed change gets its own, increasing epoch.
 
-Repeating an identical block or unblock is safe. Conflicting operations on one device may be reordered if retried, so serialize calls per device on the client. Never blind-retry token rotation.
+Repeating an identical block, unblock or access policy request is safe. Conflicting operations on one device may be reordered if retried, so serialize calls per device on the client. Never blind-retry token rotation.
 
 ## OpenAPI reference
 
 Published reference for the `dev` branch: [HTML (Redoc)](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/), [openapi.json](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.json), [openapi.yaml](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.yaml), [openapi.d.ts](https://tr1gl1de.github.io/remnawave-subscription-gateway/openapi/openapi.d.ts). It is rebuilt on every change to `dev` and may be ahead of the latest release; a given version's spec ships in its release bundle.
 
-The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. It is produced from the route table and the operation declarations in `src/openapi.rs` and contains exactly the routes under `/api/v1`: no `/healthz`, `/readyz` or `/metrics`. Every operation requires the bearer scheme `bearerAuth` and documents the `401` and `503` error envelope; the description of the document covers pagination (`cursor`, `limit` up to 100), retry semantics, `If-Match`/`409` for settings and the `no-store` rotation responses. `DELETE /devices/blocked-response` has a JSON request body, which `laravel-openapi` 0.2.0 documents on any method.
+The complete schema (operation IDs, DTOs, examples, validation) is a **generated artifact**, not hand-written here. It is produced from the route table and the operation declarations in `src/openapi.rs` and contains exactly the routes under `/api/v1`: no `/healthz`, `/readyz` or `/metrics`. Every operation requires the bearer scheme `bearerAuth` and documents the `401` and `503` error envelope; the description of the document covers pagination (`cursor`, `limit` up to 100), retry semantics, `If-Match`/`409` for settings and the `no-store` rotation responses. `DELETE` operations have a JSON request body, which `laravel-openapi` 0.2.0 documents on any method.
 
 Export it without PostgreSQL, Valkey, the upstream or secrets:
 

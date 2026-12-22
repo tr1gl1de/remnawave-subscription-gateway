@@ -11,7 +11,8 @@
 | Blocked device gets a placeholder its app cannot parse | Panel uses custom response rules | Mirror them with `CLIENT_FORMAT_RULES`. |
 | Management API `401` | Wrong, rotated or expired token | `cd /opt/subscription-gateway && docker compose exec gateway gateway token:status`; after a lost rotation response use `gateway token:reset` the same way. See [Authentication](../api/authentication.md#cli). |
 | Blocked device still gets real nodes | Client has not refreshed yet, or sends a different HWID | Blocks apply on next refresh; compare the exact `shortId` and HWID with `POST /devices/check`. |
-| Device is not blocked and sends no HWID | By design | Requests without HWID always pass through. |
+| Device is not blocked and sends no HWID | By design | Requests without HWID pass through unless the subscription is locked, see [Access policies](../api/index.md#access-policies). |
+| A new device gets a placeholder, or a browser gets "Подключение новых устройств выключено" | The subscription is locked | Approve the HWID or open an enrollment window, see [Access policies](../api/index.md#access-policies). |
 | Unblocked device still sees the placeholder | Client cached the response | Refresh the subscription in the client; validators are handled so a stale `304` is not served after unblock. |
 | External proxy retries the blocked response | Nginx `proxy_next_upstream` too broad | Do not retry intentional blocks or fail-closed 503. See [TLS](../integrate/tls.md). |
 

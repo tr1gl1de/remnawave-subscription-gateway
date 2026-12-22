@@ -760,7 +760,13 @@ impl BlockSource for Pg {
         &self,
         known: Option<AccessFingerprint>,
     ) -> Result<Option<AccessSnapshot>, StoreError> {
-        let row = db::query!(
+        let fingerprint = |row: &AnyRow| -> laravel::Result<AccessFingerprint> {
+            Ok(AccessFingerprint {
+                max_epoch: row.try_get("max_epoch")?,
+                count: row.try_get("policies")?,
+            })
+        };
+        let current = db::query!(
             self.conn,
             "SELECT coalesce(max(epoch), 0) AS max_epoch, count(*) AS policies FROM subscription_access_policies"
         )
@@ -768,18 +774,15 @@ impl BlockSource for Pg {
         .await
         .map_err(unavailable)?
         .ok_or_else(|| StoreError::Unavailable("no aggregate row".into()))?;
-        let fingerprint = AccessFingerprint {
-            max_epoch: row.try_get("max_epoch").map_err(unavailable)?,
-            count: row.try_get("policies").map_err(unavailable)?,
-        };
-        if known == Some(fingerprint) {
+        if known == Some(fingerprint(&current).map_err(unavailable)?) {
             return Ok(None);
         }
-        // One statement, so the policies and the epoch come from the same snapshot. The
-        // fingerprint may be older: that only costs one more reload.
+        // One statement, so everything comes from the same database snapshot.
         let rows = db::query!(
             self.conn,
-            "SELECT s.decision_epoch, p.* FROM gateway_state s \
+            "SELECT s.decision_epoch, f.max_epoch, f.policies, p.* FROM gateway_state s \
+             CROSS JOIN (SELECT coalesce(max(epoch), 0) AS max_epoch, count(*) AS policies \
+                         FROM subscription_access_policies) f \
              LEFT JOIN subscription_access_policies p ON p.locked WHERE s.id = 1"
         )
         .select()
@@ -801,7 +804,7 @@ impl BlockSource for Pg {
         }
         Ok(Some(AccessSnapshot {
             epoch: u64::try_from(epoch).unwrap_or(0),
-            fingerprint,
+            fingerprint: fingerprint(first).map_err(unavailable)?,
             locked,
         }))
     }

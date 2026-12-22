@@ -31,7 +31,7 @@
 | `MANAGEMENT_TRUSTED_HOSTS` | пусто | хосты через запятую, допускается wildcard `*.` | Имена хостов, которые listener управления принимает в продакшене, помимо loopback и хоста из `APP_URL`; укажите здесь ваш домен API, иначе запросы Nginx получат `400`. |
 | `OPENAPI_UI_ENABLED` | `false` | boolean | Отдавать интерактивную документацию API (`/docs/api`) на listener управления. Игнорируется при `APP_ENV=production`; см. [API управления](../api/index.md#openapi-reference). |
 | `METRICS_ENABLED` | `true` | boolean | Отдавать метрики Prometheus с низкой кардинальностью. |
-| `MALFORMED_HWID_POLICY` | `passthrough` | `passthrough`, `enforce` | `passthrough` пропускает запрос без изменений (Remnawave игнорирует некорректные HWID); `enforce` ищет исходное значение. |
+| `MALFORMED_HWID_POLICY` | `passthrough` | `passthrough`, `enforce` | `passthrough` пропускает запрос без изменений (Remnawave игнорирует некорректные HWID); `enforce` ищет исходное значение. [Закрытая](../api/index.md#access-policies) подписка отказывает им при любом значении. |
 | `BLOCKED_MARKER_HEADER` | `true` | boolean | Добавлять заголовок-маркер к ответам-заглушкам, чтобы Nginx мог их распознавать. |
 | `CLIENT_FORMAT_RULES` | пусто | JSON-массив, не более 64 правил | Правила по User-Agent для формата заглушки, проверяются раньше встроенных. См. [ниже](#client-format-rules). |
 

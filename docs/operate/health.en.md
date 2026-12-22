@@ -48,11 +48,11 @@ The proxy starts serving immediately, even when PostgreSQL, Valkey or migrations
 3. With `AUTO_MIGRATE=true` (default), runs `gateway migrate --force --no-interaction` as a child process (5-minute timeout) and logs a one-line, sanitized summary.
 4. Checks the schema. With `AUTO_MIGRATE=false`, a missing schema is logged with the command to run.
 5. Applies the `MANAGEMENT_API_TOKEN` bootstrap (the token itself is never logged), then loads the global settings.
-6. Confirms the decision epoch.
+6. Loads the access policies and confirms the decision epoch.
 
-Every 30 s after that, the settings and the epoch are refreshed. This recovers from missed updates, such as a change committed while the cache was unreachable. Startup logs say `storage not ready; serving with fallback behaviour` with the attempt number and a sanitized reason. Credentials in connection strings are masked.
+Every 30 s after that, the settings, the access policies and the epoch are refreshed. This recovers from missed updates, such as a change committed while the cache was unreachable. Startup logs say `storage not ready; serving with fallback behaviour` with the attempt number and a sanitized reason. Credentials in connection strings are masked.
 
-Until storage is ready, decisions are unknown, so [`FAIL_OPEN_ENABLED`](../configure/outage-policy.md) decides between proxying and `503`. Requests without an HWID are always proxied.
+Until storage is ready, decisions are unknown, so [`FAIL_OPEN_ENABLED`](../configure/outage-policy.md) decides between proxying and `503`. The same applies to requests without an HWID until the access policies were read once.
 
 ## Metrics
 
@@ -64,6 +64,9 @@ Enabled by `METRICS_ENABLED` (default `true`). No shortId, HWID or token ever ap
 | `gateway_requests_passthrough_total` | counter | Requests proxied without evaluation (no HWID, browser, asset, other method) |
 | `gateway_hwid_malformed_total` | counter | HWID header present but malformed (or repeated) |
 | `gateway_decisions_{allow,block,unknown}_total` | counter | Decision outcomes |
+| `gateway_decisions_locked_total` | counter | Requests refused by a locked subscription, browser pages included (see [Access policies](../api/index.md#access-policies)) |
+| `gateway_access_attempts_{recorded,dropped,errors}_total` | counter | Refused attempts written to the journal, lost to a full queue, or lost to a PostgreSQL error |
+| `gateway_access_load_errors_total` | counter | Failed reads of the access policies; the last known ones stay in use |
 | `gateway_fail_open_total`, `gateway_fail_closed_total` | counter | Unknown decisions proxied, or answered with `503` |
 | `gateway_l1_{hits,misses}_total`, `gateway_l2_{hits,misses,errors}_total` | counter | Cache layers |
 | `gateway_l1_stale_blocks_total` | counter | Known blocks enforced from L1 past their TTL because storage could not answer (see [Outage policy](../configure/outage-policy.md)) |
