@@ -16,6 +16,10 @@ Migrations: two new tables, applied automatically at start (`AUTO_MIGRATE=true`)
 
 - With `FAIL_OPEN_ENABLED=false`, a gateway started while PostgreSQL is unreachable answers `503` to subscription requests without an HWID and from browsers too, until it has read the access policies once: it cannot know yet which subscriptions are locked.
 
+### Security
+
+- Updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659). Release 0.1.0 ships 1.0.154. Also updated `serde` to 1.0.230 because 1.0.229 was yanked (DEVLOCK-9).
+
 ## [0.1.0] - 2026-12-07
 
 First release. Images: `ghcr.io/tr1gl1de/remnawave-subscription-gateway:0.1.0` (also `0.1`, `latest`), linux/amd64 and linux/arm64. Migrations: the initial schema, applied automatically at start (`AUTO_MIGRATE=true`).
