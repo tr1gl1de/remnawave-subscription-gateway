@@ -1,6 +1,7 @@
 //! Management API handlers. Every handler runs behind
 //! [`authenticate_management`](crate::http::middleware::authenticate_management).
 
+pub mod access;
 pub mod devices;
 pub mod health;
 pub mod settings;

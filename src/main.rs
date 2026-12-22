@@ -117,12 +117,20 @@ fn serve() -> ExitCode {
 
         let startup = tokio::spawn(Startup::for_gateway(Arc::clone(&gateway), app.clone()).run());
 
+        let journal = gateway.pg.clone().map(|pg| {
+            let journal = Arc::clone(&gateway.attempts);
+            tokio::spawn(async move { journal.run(Arc::new(pg)).await })
+        });
+
         // The validated gateway configuration is authoritative (MANAGEMENT_PORT defaults to 3021;
         // the framework's own `server.port` default would be 8000 when the variable is unset).
         let management = (config.bind_host.clone(), config.management_port);
         let served = app.serve(management).await;
         let _ = stop.send(true);
         startup.abort();
+        if let Some(journal) = journal {
+            journal.abort();
+        }
         gateway
             .readiness
             .subscription_listening

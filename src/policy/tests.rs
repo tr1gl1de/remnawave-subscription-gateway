@@ -15,9 +15,11 @@ fn start() -> Timestamp {
 #[derive(Default)]
 struct FakeSource {
     blocks: Mutex<HashMap<DeviceKey, ActiveBlock>>,
+    policies: Mutex<HashMap<String, AccessPolicy>>,
     epoch: AtomicU64,
     down: AtomicBool,
     calls: AtomicUsize,
+    policy_calls: AtomicUsize,
     /// When set, lookups wait for the barrier before reading, to interleave with writes.
     gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
@@ -47,6 +49,28 @@ impl BlockSource for FakeSource {
             return Err(StoreError::Unavailable("down".into()));
         }
         Ok(self.epoch.load(Ordering::SeqCst))
+    }
+
+    async fn find_access_policy(&self, short_id: &str) -> Result<Option<AccessPolicy>, StoreError> {
+        self.policy_calls.fetch_add(1, Ordering::SeqCst);
+        if self.down.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable("down".into()));
+        }
+        Ok(self.policies.lock().unwrap().get(short_id).cloned())
+    }
+
+    async fn load_access_policies(
+        &self,
+        _known: Option<AccessFingerprint>,
+    ) -> Result<Option<AccessSnapshot>, StoreError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable("down".into()));
+        }
+        Ok(Some(AccessSnapshot {
+            epoch: self.epoch.load(Ordering::SeqCst),
+            fingerprint: AccessFingerprint::default(),
+            locked: self.policies.lock().unwrap().values().cloned().collect(),
+        }))
     }
 }
 
@@ -639,4 +663,135 @@ async fn stale_block_of_an_older_epoch_is_never_served() {
         h.engine.decide(&key()).await,
         Outcome::Unknown(UnknownReason::StorageUnavailable)
     );
+}
+
+// ---- access policies ------------------------------------------------------------------------
+
+/// Commit a locked policy without approved devices, as the management API does.
+async fn lock(h: &Harness, enrollment_until: Option<Timestamp>) {
+    let epoch = h.source.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let policy = AccessPolicy {
+        id: Uuid::nil(),
+        short_id: key().short_id,
+        locked: true,
+        allowed_hwids: vec![],
+        enrollment_until,
+        revision: i64::try_from(epoch).unwrap(),
+        response_override: None,
+        epoch,
+        created_at: start(),
+        updated_at: start(),
+    };
+    h.source
+        .policies
+        .lock()
+        .unwrap()
+        .insert(policy.short_id.clone(), policy.clone());
+    h.engine
+        .access_committed(epoch, &key().short_id, Some(policy))
+        .await;
+}
+
+async fn verdict(h: &Harness) -> AccessVerdict {
+    let k = key();
+    h.engine.access(&k.short_id, Some(&k.hwid)).await
+}
+
+#[tokio::test]
+async fn an_enrollment_window_ends_on_time_even_with_the_allow_cached() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    // Cached in L1 and L2 before the lock, and again in L1 during the window.
+    h.engine.decide(&key()).await;
+    settle().await;
+    assert_eq!(h.cache.entries.lock().unwrap().len(), 1);
+    lock(&h, Some(h.clock.now() + SignedDuration::from_secs(2))).await;
+    h.engine.decide(&key()).await;
+    settle().await;
+    assert_eq!(verdict(&h).await, AccessVerdict::Admitted);
+    // A locked subscription's allow never reaches L2.
+    assert_eq!(h.cache.entries.lock().unwrap().len(), 1);
+
+    h.clock.advance(Duration::from_secs(2));
+    // The allow is still fresh in L1, and nothing told the engine that the window ended.
+    assert_eq!(
+        h.engine.decide(&key()).await,
+        Outcome::Decided(Decision::Allow, DecisionSource::L1)
+    );
+    assert!(matches!(verdict(&h).await, AccessVerdict::Denied(_)));
+}
+
+#[tokio::test]
+async fn a_window_opened_before_an_outage_ends_a_denial_and_closes_during_it() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    lock(&h, None).await;
+    assert!(matches!(verdict(&h).await, AccessVerdict::Denied(_)));
+    lock(&h, Some(h.clock.now() + SignedDuration::from_secs(60))).await;
+    h.source.down.store(true, Ordering::SeqCst);
+    assert_eq!(verdict(&h).await, AccessVerdict::Admitted);
+    h.clock.advance(Duration::from_secs(61));
+    assert!(matches!(verdict(&h).await, AccessVerdict::Denied(_)));
+    assert_eq!(h.source.policy_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn before_the_first_load_the_policy_is_read_from_the_source() {
+    let h = harness();
+    lock(&h, None).await;
+    // Another process: it knows nothing yet.
+    let fresh = PolicyEngine::new(
+        settings(),
+        h.clock.clone(),
+        Some(h.source.clone() as Arc<dyn BlockSource>),
+        Some(h.cache.clone() as Arc<dyn DecisionCache>),
+        Arc::new(Metrics::default()),
+    );
+    let k = key();
+    let denied = fresh.access(&k.short_id, None).await;
+    assert!(matches!(denied, AccessVerdict::Denied(_)));
+    assert_eq!(fresh.access("other", None).await, AccessVerdict::Open);
+    assert_eq!(h.source.policy_calls.load(Ordering::SeqCst), 2);
+
+    h.source.down.store(true, Ordering::SeqCst);
+    for _ in 0..10 {
+        let unknown = fresh.access(&k.short_id, None).await;
+        assert_eq!(unknown, AccessVerdict::Unknown);
+    }
+    // The breaker stops asking after three failures.
+    assert_eq!(h.source.policy_calls.load(Ordering::SeqCst), 5);
+
+    h.source.down.store(false, Ordering::SeqCst);
+    fresh.refresh_epoch().await.unwrap();
+    assert!(matches!(
+        fresh.access(&k.short_id, None).await,
+        AccessVerdict::Denied(_)
+    ));
+    assert_eq!(fresh.access("other", None).await, AccessVerdict::Open);
+    assert_eq!(h.source.policy_calls.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn after_a_restart_in_an_outage_an_l2_allow_vouches_for_an_open_subscription() {
+    let h = harness();
+    h.engine.refresh_epoch().await.unwrap();
+    h.engine.decide(&key()).await;
+    settle().await;
+    h.source.down.store(true, Ordering::SeqCst);
+    let fresh = PolicyEngine::new(
+        settings(),
+        h.clock.clone(),
+        Some(h.source.clone() as Arc<dyn BlockSource>),
+        Some(h.cache.clone() as Arc<dyn DecisionCache>),
+        Arc::new(Metrics::default()),
+    );
+    let _ = fresh.refresh_epoch().await;
+    assert!(!fresh.vouched_open(&key()).await);
+    for source in [DecisionSource::L2, DecisionSource::L1] {
+        assert_eq!(
+            fresh.decide(&key()).await,
+            Outcome::Decided(Decision::Allow, source)
+        );
+        assert!(fresh.vouched_open(&key()).await);
+    }
 }

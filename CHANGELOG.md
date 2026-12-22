@@ -4,6 +4,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+Migrations: two new tables, applied automatically at start (`AUTO_MIGRATE=true`). With `AUTO_MIGRATE=false` run `gateway migrate --force`: the management API stays unavailable until then.
+
+### Added
+
+- Access policies that lock a subscription to approved devices: other HWIDs, and requests without a usable one, get a placeholder without contacting the upstream, and browsers get a short page. An enrollment window (`enrollmentUntil`) lets new devices in and closes by itself. A device block always wins. Managed with `PUT`, `GET` and `DELETE /api/v1/subscriptions/access-policy`; a client-chosen `revision` protects against stale writes (`409 revision_conflict`). Subscriptions without a policy behave as before.
+- Journal of refused connection attempts per locked subscription (`GET` and `DELETE /api/v1/subscriptions/access-attempts`): at most 20 devices, kept for 30 days, written in the background.
+- Metrics `gateway_decisions_locked_total`, `gateway_access_attempts_{recorded,dropped,errors}_total` and `gateway_access_load_errors_total`.
+
+### Changed
+
+- With `FAIL_OPEN_ENABLED=false`, a gateway started while PostgreSQL is unreachable answers `503` to subscription requests without an HWID and from browsers too, until it has read the access policies once: it cannot know yet which subscriptions are locked.
+
 ## [0.1.0] - 2026-12-07
 
 First release. Images: `ghcr.io/tr1gl1de/remnawave-subscription-gateway:0.1.0` (also `0.1`, `latest`), linux/amd64 and linux/arm64. Migrations: the initial schema, applied automatically at start (`AUTO_MIGRATE=true`).

@@ -8,8 +8,10 @@ mod management_support;
 
 use std::sync::atomic::Ordering;
 
+use app::attempts::{Attempt, AttemptStore};
 use app::auth::service;
 use app::domain::DeviceKey;
+use app::policy::access::AccessVerdict;
 use app::policy::{BlockSource, Decision, Outcome};
 use app::storage::pg::Pg;
 use laravel::http::Method;
@@ -718,4 +720,176 @@ async fn settings_are_versioned_previewed_and_installed(app: Application) {
         .await
         .assert_ok();
     assert!(gw.readiness.settings_loaded.load(Ordering::Acquire));
+}
+
+// ---- access policies and connection attempts ------------------------------------------------
+
+const POLICY: &str = "/api/v1/subscriptions/access-policy";
+const ATTEMPTS: &str = "/api/v1/subscriptions/access-attempts";
+
+fn policy_body(short_id: &str, revision: i64) -> Value {
+    json!({
+        "shortId": short_id,
+        "locked": true,
+        "allowedHwids": ["mt-device-bbbb", "mt-device-aaaa", "mt-device-bbbb"],
+        "enrollmentUntil": null,
+        "revision": revision,
+        "responseOverride": {"announce": {"text": "locked"}},
+    })
+}
+
+#[laravel::test(app = app)]
+async fn access_policy_lifecycle_and_revisions(app: Application) {
+    let Some((gw, t)) = setup(&app, "access_policy_lifecycle_and_revisions").await else {
+        return;
+    };
+    gw.policy.refresh_epoch().await.unwrap();
+    let k = key();
+    let url = format!("{POLICY}?shortId={}", k.short_id);
+    let put = |body: Value| send(&app, "PUT", POLICY).token(&t).json(body);
+    let verdict = async || gw.policy.access(&k.short_id, Some(&k.hwid)).await;
+    let r = app.get(&url).token(&t).await;
+    assert_error(&r, 404, "policy_not_found");
+
+    let r = put(policy_body(&k.short_id, 5)).await;
+    assert_eq!(r.status().as_u16(), 200, "{}", r.text());
+    let created = r.json();
+    assert_eq!(created["revision"], 5);
+    assert_eq!(
+        created["allowedHwids"],
+        json!(["mt-device-aaaa", "mt-device-bbbb"])
+    );
+    assert_eq!(created["enrollmentUntil"], Value::Null);
+    assert_eq!(app.get(&url).token(&t).await.json(), created);
+    assert!(matches!(verdict().await, AccessVerdict::Denied(_)));
+
+    // The same request again: no change and no new epoch written.
+    let r = put(policy_body(&k.short_id, 5)).await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.json(), created);
+
+    // Stale, or the same revision with other content.
+    let mut other = policy_body(&k.short_id, 5);
+    other["locked"] = json!(false);
+    for body in [policy_body(&k.short_id, 4), other] {
+        let r = put(body).await;
+        assert_error(&r, 409, "revision_conflict");
+        assert_eq!(r.json()["error"]["details"]["currentRevision"], 5);
+    }
+    assert_eq!(app.get(&url).token(&t).await.json(), created);
+    assert!(matches!(verdict().await, AccessVerdict::Denied(_)));
+
+    // A full replacement: the omitted override is cleared.
+    let r = put(json!({
+        "shortId": k.short_id, "locked": true, "allowedHwids": [], "revision": 6,
+        "enrollmentUntil": "2999-01-01T03:00:00+03:00",
+    }))
+    .await;
+    assert_eq!(r.json()["enrollmentUntil"], "2999-01-01T00:00:00Z");
+    assert_eq!(r.json()["responseOverride"], Value::Null);
+    assert_eq!(verdict().await, AccessVerdict::Admitted);
+
+    let delete = || send(&app, "DELETE", POLICY).token(&t);
+    for removed in [true, false] {
+        let r = delete().json(json!({"shortId": k.short_id})).await;
+        assert_eq!(r.status().as_u16(), 200, "{}", r.text());
+        assert_eq!(r.json(), json!({"shortId": k.short_id, "removed": removed}));
+        assert_eq!(verdict().await, AccessVerdict::Open);
+    }
+}
+
+#[laravel::test(app = app)]
+async fn access_policy_input_is_validated(app: Application) {
+    let Some((_, t)) = setup(&app, "access_policy_input_is_validated").await else {
+        return;
+    };
+    let short = key().short_id;
+    let many: Vec<String> = (0..201).map(|n| format!("mt-device-{n:04}")).collect();
+    for (field, value, reported) in [
+        ("shortId", json!("a/b"), "shortId"),
+        ("locked", json!("yes"), "locked"),
+        ("locked", Value::Null, "locked"),
+        ("allowedHwids", json!(many), "allowedHwids"),
+        ("allowedHwids", json!(["short"]), "allowedHwids[0]"),
+        ("allowedHwids", Value::Null, "allowedHwids"),
+        ("enrollmentUntil", json!("tomorrow"), "enrollmentUntil"),
+        ("revision", json!(-1), "revision"),
+        ("revision", json!(1.5), "revision"),
+        (
+            "responseOverride",
+            json!({"supportUrl": "ftp://support.example.com"}),
+            "responseOverride.supportUrl",
+        ),
+        ("extra", json!(1), "extra"),
+    ] {
+        let mut body = policy_body(&short, 1);
+        body[field] = value;
+        let r = send(&app, "PUT", POLICY).token(&t).json(body).await;
+        assert_error(&r, 422, "validation_failed");
+        assert_eq!(
+            r.json()["error"]["details"]["issues"][0]["field"],
+            reported,
+            "{}",
+            r.text()
+        );
+    }
+    let url = format!("{POLICY}?shortId={short}");
+    assert_error(&app.get(&url).token(&t).await, 404, "policy_not_found");
+    for url in [POLICY, ATTEMPTS] {
+        let r = app.get(url).token(&t).await;
+        assert_error(&r, 422, "validation_failed");
+    }
+}
+
+#[laravel::test(app = app)]
+async fn access_attempts_are_listed_and_removed(app: Application) {
+    let Some((gw, t)) = setup(&app, "access_attempts_are_listed_and_removed").await else {
+        return;
+    };
+    let short = key().short_id;
+    let r = send(&app, "PUT", POLICY)
+        .token(&t)
+        .json(policy_body(&short, 1))
+        .await;
+    assert_eq!(r.status().as_u16(), 200, "{}", r.text());
+    let pg = gw.pg.as_ref().unwrap();
+    let now = gw.clock.now();
+    for n in 0..3 {
+        let k = DeviceKey::new(&short, format!("mt-stranger-{n}"));
+        let at = now - laravel::time::SignedDuration::from_secs(10 - n);
+        let attempt = Attempt::from_headers(k, &Default::default(), at);
+        pg.record_attempt(&attempt).await.unwrap();
+    }
+    let url = format!("{ATTEMPTS}?shortId={short}");
+    let list = async || {
+        let r = app.get(&url).token(&t).await.json();
+        r["items"].as_array().unwrap().clone()
+    };
+    let items = list().await;
+    let hwids: Vec<&str> = items.iter().map(|i| i["hwid"].as_str().unwrap()).collect();
+    assert_eq!(hwids, ["mt-stranger-2", "mt-stranger-1", "mt-stranger-0"]);
+    assert_eq!(items[0]["attempts"], 1);
+    for field in ["deviceModel", "platform", "osVersion", "userAgent"] {
+        assert!(items[0].as_object().unwrap().contains_key(field), "{field}");
+    }
+    assert_eq!(items[0]["firstSeenAt"], items[0]["lastSeenAt"]);
+
+    let delete = |body: Value| send(&app, "DELETE", ATTEMPTS).token(&t).json(body);
+    let one = json!({"shortId": short, "hwid": "mt-stranger-1"});
+    for (body, removed, left) in [
+        (one.clone(), 1, 2),
+        (one, 0, 2),
+        (json!({"shortId": short}), 2, 0),
+    ] {
+        let r = delete(body).await;
+        assert_eq!(r.json()["removed"], removed, "{}", r.text());
+        assert_eq!(list().await.len(), left);
+    }
+    let r = delete(json!({"shortId": short, "hwid": "short"})).await;
+    assert_error(&r, 422, "validation_failed");
+    let r = send(&app, "DELETE", POLICY)
+        .token(&t)
+        .json(json!({"shortId": short}))
+        .await;
+    assert_eq!(r.json()["removed"], true);
 }

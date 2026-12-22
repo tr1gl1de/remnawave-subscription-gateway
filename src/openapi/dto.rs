@@ -39,7 +39,8 @@ pub struct ErrorBody {
     /// Fixed human-readable text. It never echoes submitted values, tokens, reasons or storage
     /// error texts.
     pub message: String,
-    /// Extra structured data, present for `validation_failed` and `version_conflict`.
+    /// Extra structured data, present for `validation_failed`, `version_conflict` and
+    /// `revision_conflict`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<ErrorDetails>,
 }
@@ -56,6 +57,9 @@ pub struct ErrorDetails {
     /// The version that is current now (`version_conflict`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_version: Option<i64>,
+    /// The revision stored now (`revision_conflict`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<i64>,
 }
 
 /// One invalid field.
@@ -247,6 +251,152 @@ pub struct OverridePatchRequest {
     pub hwid: String,
     /// The patch, merged into the stored override with the settings merge rules.
     pub response_override: SettingsLayer,
+}
+
+/// The whole access policy of a subscription; it replaces the stored one.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+#[schemars(extend("examples" = [{"shortId": "synthetic123", "locked": true, "allowedHwids": ["synthetic-device-01"], "enrollmentUntil": null, "revision": 7, "responseOverride": {"announce": {"text": "New devices are turned off"}}}]))]
+pub struct AccessPolicyRequest {
+    /// Subscription short ID: 1 to 128 of letters, digits, `-`, `_`, `.`, `~`.
+    #[schemars(
+        length(min = 1, max = 128),
+        regex(pattern = "^[A-Za-z0-9._~-]{1,128}$")
+    )]
+    pub short_id: String,
+    /// Whether only approved devices get the real subscription. `false` behaves as no policy.
+    pub locked: bool,
+    /// Approved HWIDs, at most 200, each 10 to 64 of letters, digits, `=`, `-`. Order and
+    /// repeats don't matter.
+    #[schemars(
+        length(max = 200),
+        inner(length(min = 10, max = 64), regex(pattern = "^[A-Za-z0-9=-]{10,64}$"))
+    )]
+    pub allowed_hwids: Vec<String>,
+    /// RFC 3339 timestamp with an offset. Until then every device may connect. `null`, omitted or
+    /// in the past means no enrollment window.
+    #[schemars(extend("format" = "date-time"))]
+    pub enrollment_until: Option<String>,
+    /// Chosen by the client, from 0, increased with every change.
+    #[schemars(range(min = 0))]
+    pub revision: i64,
+    /// A sparse settings layer for the placeholder of refused devices, at most 16 KiB. Without
+    /// one they get the global blocked-response settings, whose built-in text is about a block.
+    pub response_override: Option<SettingsLayer>,
+}
+
+/// A stored access policy.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+pub struct AccessPolicyView {
+    pub short_id: String,
+    pub locked: bool,
+    /// Sorted, without repeats.
+    pub allowed_hwids: Vec<String>,
+    /// The end of the enrollment window; it may be in the past.
+    #[schemars(extend("format" = "date-time"))]
+    pub enrollment_until: Option<String>,
+    pub revision: i64,
+    pub response_override: Option<SettingsLayer>,
+    #[schemars(extend("format" = "date-time"))]
+    pub created_at: String,
+    #[schemars(extend("format" = "date-time"))]
+    pub updated_at: String,
+}
+
+/// The subscription whose access policy to remove.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+#[schemars(extend("examples" = [{"shortId": "synthetic123"}]))]
+pub struct AccessPolicyDelete {
+    /// Subscription short ID: 1 to 128 of letters, digits, `-`, `_`, `.`, `~`.
+    #[schemars(
+        length(min = 1, max = 128),
+        regex(pattern = "^[A-Za-z0-9._~-]{1,128}$")
+    )]
+    pub short_id: String,
+}
+
+/// The result of removing an access policy.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+pub struct PolicyRemoved {
+    pub short_id: String,
+    /// `false` when there was no policy (the call is still a success).
+    pub removed: bool,
+}
+
+/// Query of the access policy and attempt reads.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+pub struct SubscriptionQuery {
+    /// Subscription short ID: 1 to 128 of letters, digits, `-`, `_`, `.`, `~`.
+    #[schemars(
+        length(min = 1, max = 128),
+        regex(pattern = "^[A-Za-z0-9._~-]{1,128}$")
+    )]
+    pub short_id: String,
+}
+
+/// A device a locked subscription refused. Everything but the counters is reported by the device
+/// itself, without control characters and cut to a bounded length.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+pub struct AccessAttempt {
+    pub hwid: String,
+    /// From `x-device-model`.
+    pub device_model: Option<String>,
+    /// From `x-device-os`.
+    pub platform: Option<String>,
+    /// From `x-ver-os`.
+    pub os_version: Option<String>,
+    pub user_agent: Option<String>,
+    /// Attempts counted, at most one a minute.
+    pub attempts: i64,
+    #[schemars(extend("format" = "date-time"))]
+    pub first_seen_at: String,
+    #[schemars(extend("format" = "date-time"))]
+    pub last_seen_at: String,
+}
+
+/// Refused devices, most recent first, at most 20.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
+pub struct AccessAttempts {
+    pub items: Vec<AccessAttempt>,
+}
+
+/// Which attempts to remove.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+#[schemars(extend("examples" = [{"shortId": "synthetic123", "hwid": "synthetic-device-01"}]))]
+pub struct AttemptsDelete {
+    /// Subscription short ID: 1 to 128 of letters, digits, `-`, `_`, `.`, `~`.
+    #[schemars(
+        length(min = 1, max = 128),
+        regex(pattern = "^[A-Za-z0-9._~-]{1,128}$")
+    )]
+    pub short_id: String,
+    /// Only this device. Omitted or `null` removes the attempts of every device.
+    #[schemars(length(min = 10, max = 64), regex(pattern = "^[A-Za-z0-9=-]{10,64}$"))]
+    pub hwid: Option<String>,
+}
+
+/// The result of removing attempts.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(crate = "schemars")]
+pub struct AttemptsRemoved {
+    pub short_id: String,
+    /// How many devices were removed from the journal.
+    pub removed: u64,
 }
 
 /// The global blocked-response settings. Also sent as `ETag: "<version>"`.

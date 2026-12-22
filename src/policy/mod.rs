@@ -11,7 +11,11 @@
 //! - Outages are never cached: an unknown decision is returned as such and the caller applies
 //!   `FAIL_OPEN_ENABLED`, except that a block already confirmed under the current epoch stays
 //!   enforced from L1 past its TTL (allows never are); see [`PolicyEngine::decide`].
+//! - Access policies (locked subscriptions) are evaluated separately, from memory; see [`access`]
+//!   and [`PolicyEngine::access`]. An allow is only written to L2 for a subscription known to be
+//!   open, so an L2 allow also vouches that the subscription was not locked under its epoch.
 
+pub mod access;
 pub mod breaker;
 
 use std::sync::Arc;
@@ -25,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Clock;
 use crate::domain::{ActiveBlock, DeviceKey};
 use crate::metrics::Metrics;
+use access::{AccessFingerprint, AccessIndex, AccessPolicy, AccessSnapshot, AccessVerdict};
 use breaker::CircuitBreaker;
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -44,6 +49,22 @@ pub trait BlockSource: Send + Sync + 'static {
         now: Timestamp,
     ) -> Result<Option<ActiveBlock>, StoreError>;
     async fn decision_epoch(&self) -> Result<u64, StoreError>;
+
+    /// The access policy of one subscription, used until the first full load succeeded.
+    async fn find_access_policy(
+        &self,
+        _short_id: &str,
+    ) -> Result<Option<AccessPolicy>, StoreError> {
+        Ok(None)
+    }
+
+    /// Every locked policy, or `None` when the stored set still has the `known` fingerprint.
+    async fn load_access_policies(
+        &self,
+        _known: Option<AccessFingerprint>,
+    ) -> Result<Option<AccessSnapshot>, StoreError> {
+        Ok(Some(AccessSnapshot::default()))
+    }
 }
 
 /// The shared decision cache (Valkey).
@@ -124,10 +145,15 @@ impl PolicySettings {
     }
 }
 
+/// Bound on reading every locked policy at once. Waiting for a connection is bounded separately.
+const ACCESS_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone)]
 struct L1Entry {
     epoch: Option<u64>,
     fresh_until: Duration,
+    /// Copied from L2, so an allow also says that the subscription was open under `epoch`.
+    from_l2: bool,
     block: Option<Arc<ActiveBlock>>,
 }
 
@@ -203,6 +229,8 @@ pub struct PolicyEngine {
     cache: Option<Arc<dyn DecisionCache>>,
     l1: moka::future::Cache<[u8; 32], L1Entry>,
     epoch: Epoch,
+    access: AccessIndex,
+    access_breaker: CircuitBreaker,
     pub db_breaker: CircuitBreaker,
     pub cache_breaker: CircuitBreaker,
     metrics: Arc<Metrics>,
@@ -227,6 +255,10 @@ impl PolicyEngine {
             .build();
         Self {
             db_breaker: CircuitBreaker::new(settings.breaker_failures, settings.breaker_cooldown),
+            access_breaker: CircuitBreaker::new(
+                settings.breaker_failures,
+                settings.breaker_cooldown,
+            ),
             cache_breaker: CircuitBreaker::new(
                 settings.breaker_failures,
                 settings.breaker_cooldown,
@@ -237,6 +269,7 @@ impl PolicyEngine {
             cache,
             l1,
             epoch: Epoch::default(),
+            access: AccessIndex::default(),
             metrics,
         }
     }
@@ -249,9 +282,28 @@ impl PolicyEngine {
         self.cache.is_some()
     }
 
-    /// Learn the epoch from PostgreSQL (authoritative) or, failing that, from Valkey.
+    /// Whether every locked policy was read from PostgreSQL at least once.
+    pub fn access_loaded(&self) -> bool {
+        self.access.is_loaded()
+    }
+
+    /// Reload the locked policies when the stored set changed.
+    async fn refresh_access(&self, source: &dyn BlockSource) {
+        let known = self.access.fingerprint();
+        let load = source.load_access_policies(known);
+        match tokio::time::timeout(ACCESS_LOAD_TIMEOUT, load).await {
+            Ok(Ok(Some(snapshot))) => self.access.install(snapshot),
+            Ok(Ok(None)) => {}
+            Ok(Err(_)) | Err(_) => self.metrics.access_load_errors.inc(),
+        }
+    }
+
+    /// Learn the epoch from PostgreSQL (authoritative) or, failing that, from Valkey, and refresh
+    /// the locked policies. The policies come first: once an epoch is trusted, the policies known
+    /// here are at least as new.
     pub async fn refresh_epoch(&self) -> Result<u64, StoreError> {
         if let Some(source) = &self.source {
+            self.refresh_access(source.as_ref()).await;
             match tokio::time::timeout(self.settings.database_timeout * 5, source.decision_epoch())
                 .await
             {
@@ -311,6 +363,77 @@ impl PolicyEngine {
                 self.metrics.cache_invalidation_failures.inc();
             }
         }
+    }
+
+    /// Called after an access policy change committed with the new durable epoch. `None` means the
+    /// policy was removed. The policy is applied before the epoch is trusted (see
+    /// [`refresh_epoch`](Self::refresh_epoch)).
+    pub async fn access_committed(
+        &self,
+        new_epoch: u64,
+        short_id: &str,
+        policy: Option<AccessPolicy>,
+    ) {
+        self.access.apply(new_epoch, short_id, policy);
+        self.committed(new_epoch, &[]).await;
+    }
+
+    /// Whether this process still enforces a lock on the subscription.
+    pub fn is_locked_here(&self, short_id: &str) -> bool {
+        matches!(self.access.get(short_id), Some(Some(_)))
+    }
+
+    /// Whether the subscription's access policy lets a request pass. `hwid` is `None` for a
+    /// request without a usable HWID.
+    ///
+    /// Answered from memory, also during an outage: policies cannot change while PostgreSQL is
+    /// down, and the window is compared with the clock each time. Only until the policies were
+    /// read once does this query PostgreSQL, and only then can the verdict be unknown.
+    pub async fn access(&self, short_id: &str, hwid: Option<&str>) -> AccessVerdict {
+        let policy = match self.access.get(short_id) {
+            Some(policy) => policy,
+            None => match self.find_access(short_id).await {
+                Some(policy) => policy.map(Arc::new),
+                None => return AccessVerdict::Unknown,
+            },
+        };
+        match policy {
+            Some(p) if !p.locked => AccessVerdict::Open,
+            None => AccessVerdict::Open,
+            Some(p) if p.admits(hwid, self.clock.now()) => AccessVerdict::Admitted,
+            Some(p) => AccessVerdict::Denied(p),
+        }
+    }
+
+    async fn find_access(&self, short_id: &str) -> Option<Option<AccessPolicy>> {
+        // Without a database no policy can exist.
+        let Some(source) = &self.source else {
+            return Some(None);
+        };
+        if !self.access_breaker.allow(self.clock.mono()) {
+            return None;
+        }
+        let lookup = source.find_access_policy(short_id);
+        match tokio::time::timeout(self.settings.database_timeout, lookup).await {
+            Ok(Ok(policy)) => {
+                self.access_breaker.success();
+                Some(policy)
+            }
+            Ok(Err(_)) | Err(_) => {
+                self.access_breaker.failure(self.clock.mono());
+                None
+            }
+        }
+    }
+
+    /// Whether an allow for `key` came from L2 under the current epoch, which proves that the
+    /// subscription was not locked. Only needed while the policies are unknown.
+    pub async fn vouched_open(&self, key: &DeviceKey) -> bool {
+        let epoch = self.epoch.get();
+        self.l1
+            .get(&key.digest())
+            .await
+            .is_some_and(|e| e.from_l2 && e.block.is_none() && epoch.is_some() && e.epoch == epoch)
     }
 
     /// Decide for `key` within the total lookup deadline.
@@ -392,7 +515,7 @@ impl PolicyEngine {
                     if cached.block.as_ref().is_none_or(|b| b.is_active_at(now)) {
                         self.metrics.l2_hits.inc();
                         let block = cached.block.map(Arc::new);
-                        self.store_l1(digest, epoch, block.clone(), now).await;
+                        self.store_l1(digest, epoch, block.clone(), now, true).await;
                         return Outcome::Decided(to_decision(block), DecisionSource::L2);
                     }
                 }
@@ -424,8 +547,10 @@ impl PolicyEngine {
                 let block = found
                     .filter(|b| b.expires_at.is_none_or(|e| e > now))
                     .map(Arc::new);
-                self.store_l1(digest, epoch, block.clone(), now).await;
+                self.store_l1(digest, epoch, block.clone(), now, false)
+                    .await;
                 if let (Some(cache), Some(ep)) = (&self.cache, epoch)
+                    && (block.is_some() || self.access.is_known_open(&key.short_id))
                     && let Some(ttl) = self.ttl_for(self.settings.l2_ttl, block.as_deref(), now)
                 {
                     let cache = Arc::clone(cache);
@@ -474,6 +599,7 @@ impl PolicyEngine {
         epoch: Option<u64>,
         block: Option<Arc<ActiveBlock>>,
         now: Timestamp,
+        from_l2: bool,
     ) {
         // Only cache under the epoch observed before the lookup, and only if it is still current.
         if self.epoch.get() != epoch {
@@ -487,6 +613,7 @@ impl PolicyEngine {
                     L1Entry {
                         epoch,
                         fresh_until,
+                        from_l2,
                         block,
                     },
                 )

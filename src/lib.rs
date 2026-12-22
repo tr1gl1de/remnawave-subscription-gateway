@@ -1,5 +1,6 @@
 //! Remnawave Subscription Gateway.
 
+pub mod attempts;
 pub mod auth;
 pub mod clock;
 pub mod config;

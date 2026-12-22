@@ -16,12 +16,14 @@ use laravel_openapi::{
 };
 use serde_json::{Value, json};
 
-use crate::http::handlers::{devices, health, not_found, settings, token};
+use crate::http::handlers::{access, devices, health, not_found, settings, token};
 use dto::{
-    BlockPage, BlockRequest, BlockStatus, BulkBlockRequest, BulkBlockResponse, BulkUnblockRequest,
-    BulkUnblockResponse, DeviceIdentity, ErrorEnvelope, Health, ListQuery, OverridePatchRequest,
-    PreviewRequest, PreviewResponse, RotateRequest, RotatedToken, SettingsLayer, SettingsView,
-    TokenInfo, TokenMetadata, UnblockResult,
+    AccessAttempts, AccessPolicyDelete, AccessPolicyRequest, AccessPolicyView, AttemptsDelete,
+    AttemptsRemoved, BlockPage, BlockRequest, BlockStatus, BulkBlockRequest, BulkBlockResponse,
+    BulkUnblockRequest, BulkUnblockResponse, DeviceIdentity, ErrorEnvelope, Health, ListQuery,
+    OverridePatchRequest, PolicyRemoved, PreviewRequest, PreviewResponse, RotateRequest,
+    RotatedToken, SettingsLayer, SettingsView, SubscriptionQuery, TokenInfo, TokenMetadata,
+    UnblockResult,
 };
 
 /// The path prefix of every documented route.
@@ -29,6 +31,7 @@ pub const API_PREFIX: &str = "api/v1";
 
 const INFO_DESCRIPTION: &str = "\
 Management API of the Remnawave subscription gateway: manage per-device (shortId, HWID) blocks, \
+access policies that lock a subscription to approved devices, \
 the placeholder (blocked-response) settings and the management token.
 
 **Authentication.** Every route requires `Authorization: Bearer <token>`. Tokens are created and \
@@ -48,7 +51,8 @@ Conflicting operations on one device may be reordered if retried, so serialize c
 **Never blindly retry token rotation**: if the response was lost the new token cannot be \
 recovered through the API; recover locally with `gateway token:reset`.
 
-**Concurrency.** Settings carry a version: send it as `If-Match` on `PATCH \
+**Concurrency.** An access policy carries a client-chosen `revision` that only moves forward: a \
+lower one is refused with `409 revision_conflict`. Settings carry a version: send it as `If-Match` on `PATCH \
 /settings/blocked-response` and a stale version is refused with `409 version_conflict`.
 
 **Caching.** Every response, rotation responses in particular, is `Cache-Control: no-store`.";
@@ -279,6 +283,91 @@ pub fn provider() -> OpenApiServiceProvider {
                 "`block_not_found`: the device has no block.",
             )
         })
+        .operation(access::put_policy, |o| {
+            error(
+                secured(with_body(
+                    o.operation_id("putAccessPolicy")
+                        .tag("Access")
+                        .summary("Replace an access policy")
+                        .description(
+                            "Replaces the whole access policy of a subscription. While `locked` \
+                             is true, only devices in `allowedHwids` get the real subscription; \
+                             until `enrollmentUntil` every device does. A device block always \
+                             wins. Repeating an identical request is safe.",
+                        )
+                        .body::<AccessPolicyRequest>()
+                        .response_with::<AccessPolicyView>(200, "The stored policy."),
+                )),
+                409,
+                "`revision_conflict`: `revision` is lower than the stored one, or equal with other \
+                 content. Nothing changed; `details.currentRevision` is the stored revision.",
+            )
+        })
+        .operation(access::show_policy, |o| {
+            error(
+                error(
+                    secured(
+                        o.operation_id("getAccessPolicy")
+                            .tag("Access")
+                            .summary("Read an access policy")
+                            .description("The stored access policy, read from PostgreSQL.")
+                            .query::<SubscriptionQuery>()
+                            .response_with::<AccessPolicyView>(200, "The stored policy."),
+                    ),
+                    404,
+                    "`policy_not_found`: the subscription has no access policy.",
+                ),
+                422,
+                "`validation_failed`: `shortId` is missing or invalid, or the query has an unknown \
+                 parameter.",
+            )
+        })
+        .operation(access::delete_policy, |o| {
+            secured(with_body(
+                o.operation_id("deleteAccessPolicy")
+                    .tag("Access")
+                    .summary("Remove an access policy")
+                    .description(
+                        "Removes the policy and the connection attempts of a subscription. \
+                         Idempotent: without a policy it succeeds with `removed: false`. The \
+                         revision is forgotten too.",
+                    )
+                    .body::<AccessPolicyDelete>()
+                    .response_with::<PolicyRemoved>(200, "The policy was removed or did not exist."),
+            ))
+        })
+        .operation(access::list_attempts, |o| {
+            error(
+                secured(
+                    o.operation_id("listAccessAttempts")
+                        .tag("Access")
+                        .summary("List connection attempts")
+                        .description(
+                            "Devices a locked subscription refused, most recent first: at most \
+                             20, kept for 30 days after the last attempt. Repeats of a device \
+                             are counted at most once a minute.",
+                        )
+                        .query::<SubscriptionQuery>()
+                        .response_with::<AccessAttempts>(200, "The refused devices."),
+                ),
+                422,
+                "`validation_failed`: `shortId` is missing or invalid, or the query has an unknown \
+                 parameter.",
+            )
+        })
+        .operation(access::delete_attempts, |o| {
+            secured(with_body(
+                o.operation_id("deleteAccessAttempts")
+                    .tag("Access")
+                    .summary("Remove connection attempts")
+                    .description(
+                        "Removes the attempts of one device, or of every device without `hwid`. \
+                         Idempotent. Does not change who may connect.",
+                    )
+                    .body::<AttemptsDelete>()
+                    .response_with::<AttemptsRemoved>(200, "How many devices were removed."),
+            ))
+        })
         .operation(settings::show, |o| {
             secured(
                 o.operation_id("getBlockedResponseSettings")
@@ -379,6 +468,7 @@ pub fn provider() -> OpenApiServiceProvider {
         .with_document_transformers(|document| {
             document.tags = vec![
                 json!({"name": "Devices", "description": "Per-device (shortId, HWID) blocks and overrides."}),
+                json!({"name": "Access", "description": "Subscriptions locked to approved devices, and refused connection attempts."}),
                 json!({"name": "Settings", "description": "Global blocked-response (placeholder) settings."}),
                 json!({"name": "Token", "description": "Management token metadata and lifecycle."}),
                 json!({"name": "Health", "description": "Authenticated management health."}),

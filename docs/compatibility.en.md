@@ -45,10 +45,11 @@ Source: [remnawave/subscription-page](https://github.com/remnawave/subscription-
 | Routes | `GET /:shortUuid` and `GET /:shortUuid/:clientType` |
 | Path prefix | Optional global prefix `CUSTOM_SUB_PREFIX`. Mirror it with the gateway `SUBSCRIPTION_PATH_PREFIX`. |
 | Client types | `stash`, `singbox`, `mihomo`, `json`, `v2ray-json`, `clash` |
-| Browser requests | Detected by User-Agent keywords: `Mozilla`, `Chrome`, `Safari`, `Firefox`, `Opera`, `Edge`, `TelegramBot`, `WhatsApp`, `facebookexternalhit`, `SteamChat`. Browsers receive the HTML page. The gateway passes browser requests through unchanged. |
+| Browser requests | Detected by User-Agent keywords: `Mozilla`, `Chrome`, `Safari`, `Firefox`, `Opera`, `Edge`, `TelegramBot`, `WhatsApp`, `facebookexternalhit`, `SteamChat`. Browsers receive the HTML page. The gateway passes browser requests through unchanged, except for a [locked](api/index.md#access-policies) subscription. |
+| Browser page content | The HTML embeds the subscription data (`panelData`), including the subscription URL. The connection keys (`links`, `ssConfLinks`) are in it when the page config has `showConnectionKeys` enabled, and are removed otherwise. The gateway cannot see that setting, so for a locked subscription outside its enrollment window browsers get the gateway's own page instead. |
 | Upstream error | The subscription page destroys the socket. No HTTP response is sent. |
-| Legacy Marzban links | Resolved by the subscription page. The gateway keys blocks by the path token exactly as received. |
-| HWID header | `x-hwid`. Format `^[a-zA-Z0-9=-]{10,64}$` since panel v3.0.0. Otherwise Remnawave ignores it. The gateway default `MALFORMED_HWID_POLICY=passthrough` mirrors this. |
+| Legacy Marzban links | Resolved by the subscription page. The gateway keys blocks and access policies by the path token exactly as received, so a legacy link of the same user is a different subscription to it and is not locked. |
+| HWID header | `x-hwid`. Format `^[a-zA-Z0-9=-]{10,64}$` since panel v3.0.0. Otherwise Remnawave ignores it. The gateway default `MALFORMED_HWID_POLICY=passthrough` mirrors this; a locked subscription refuses such requests with either value. |
 | Other device headers | `x-device-os`, `x-ver-os`, `x-device-model` |
 | Remnawave HWID-limit headers | `x-hwid-active`, `x-hwid-not-supported`, `x-hwid-max-devices-reached`, `x-hwid-limit`. The gateway never emits them on blocks. OneXray may keep old nodes on recognized HWID errors. |
 

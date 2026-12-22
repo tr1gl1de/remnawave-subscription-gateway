@@ -164,6 +164,48 @@ chk "after expiresAt the device is allowed again" "" is_real
 mgmt POST /devices/check "$(jq -nc --arg s "$SID" --arg h "$H2" '{shortId:$s,hwid:$h}')"
 eq "expired block reports blocked=false" "$(printf '%s' "$R_BODY" | jq -r .blocked)" false
 
+echo "== 4b. locked subscription: allowlist, enrollment window, attempts"
+LSID=e2elocked1
+HK="$(hw approved)"; HU="$(hw stranger)"
+policy() { # policy <revision> <enrollmentUntil or "">
+  mgmt PUT /subscriptions/access-policy "$(jq -nc --arg s "$LSID" --arg h "$HK" --arg e "$2" --argjson r "$1" \
+    '{shortId:$s,locked:true,allowedHwids:[$h],revision:$r,enrollmentUntil:(if $e=="" then null else $e end)}')"
+}
+attempts() { mgmt GET "/subscriptions/access-attempts?shortId=$LSID"; }
+sub "/$LSID" "$HU"
+chk "no policy: any device allowed" "" is_real
+policy 1 ""
+eq "PUT access-policy 200" "$R_CODE" 200
+c0="$(mock_count)"
+sub "/$LSID" "$HU" -H 'x-device-os: Android'
+chk "locked: unknown device -> placeholder" "" is_placeholder
+sub "/$LSID" -
+chk "locked: no HWID -> placeholder" "" is_placeholder
+sub "/$LSID" - -A 'Mozilla/5.0'
+chk "locked: browser -> page, no upstream body" "" is_placeholder
+has "browser page is HTML" "$R_HDR" "content-type: text/html"
+eq "locked: upstream not called" "$(mock_count)" "$c0"
+sub "/$LSID" "$HK"
+chk "locked: approved device allowed" "" is_real
+attempts_seen() { attempts; [[ "$(printf '%s' "$R_BODY" | jq -r '.items | map(.hwid + "/" + .platform) | join(",")')" == "$HU/Android" ]]; }
+wait_until 10 attempts_seen
+ok "only the device with an HWID is journaled" $?
+policy 0 ""
+eq "stale revision -> 409" "$R_CODE" 409
+policy 2 "$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)"
+sub "/$LSID" "$HU"
+chk "enrollment window open: unknown device allowed" "" is_real
+sleep 6 # controlled wait: the window ends without any API call
+sub "/$LSID" "$HU"
+chk "enrollment window over: placeholder again" "" is_placeholder
+mgmt DELETE /subscriptions/access-policy "$(jq -nc --arg s "$LSID" '{shortId:$s}')"
+eq "DELETE access-policy removed=true" "$R_CODE:$(printf '%s' "$R_BODY" | jq -r .removed)" 200:true
+sub "/$LSID" "$HU"
+chk "policy removed: any device allowed" "" is_real
+attempts
+eq "attempts removed with the policy" "$(printf '%s' "$R_BODY" | jq -r '.items | length')" 0
+policy 1 "" # stays locked for the outage and restart phases
+
 echo "== 5. storage outages, fail-open"
 HB="$(hw known)" # blocked and warmed in L1 before the outage
 block "$HB" >/dev/null
@@ -186,6 +228,10 @@ sub "/$SID" "$HB"
 chk "PG stopped: known block (L1) still enforced" "" is_placeholder
 sub "/$SID" -
 chk "PG stopped: request without HWID passes through" "" is_real
+sub "/$LSID" "$HU"
+chk "PG stopped: lock still enforced" "" is_placeholder
+sub "/$LSID" -
+chk "PG stopped: lock still enforced without HWID" "" is_placeholder
 mgmt GET /devices/blocked
 eq "PG stopped: management API fails closed (503)" "$R_CODE" 503
 eq "PG stopped: /healthz stays 200" "$(dx curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3021/healthz)" 200
@@ -227,6 +273,9 @@ chk "PG down: a block never looked up is unknown -> fail-open proxied" "" is_rea
 has "/metrics exports the lookup latency histogram" "$(dx curl -sS http://127.0.0.1:3021/metrics)" 'gateway_policy_lookup_seconds_bucket{le="+Inf"}'
 pg_start
 wait_until 90 gw_ready
+
+sub "/$LSID" "$HU"
+chk "lock enforced after gateway restarts" "" is_placeholder
 
 echo "== 6. storage outages, fail-closed"
 gw_start -e FAIL_OPEN_ENABLED=false -e L1_CACHE_TTL_SECONDS=30 -e "MANAGEMENT_API_TOKEN=$BOOT"

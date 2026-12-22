@@ -31,7 +31,7 @@ Configuration comes only from environment variables (a `.env` file works). An in
 | `MANAGEMENT_TRUSTED_HOSTS` | empty | comma-separated hosts, `*.` wildcard allowed | Host names the management listener accepts in production besides loopback and `APP_URL`'s host; set it to your API domain or Nginx requests get `400`. |
 | `OPENAPI_UI_ENABLED` | `false` | boolean | Serve interactive API docs (`/docs/api`) on the management listener. Ignored when `APP_ENV=production`; see [Management API](../api/index.md#openapi-reference). |
 | `METRICS_ENABLED` | `true` | boolean | Expose low-cardinality Prometheus metrics. |
-| `MALFORMED_HWID_POLICY` | `passthrough` | `passthrough`, `enforce` | `passthrough` proxies unchanged (Remnawave ignores malformed HWIDs); `enforce` looks up the raw value. |
+| `MALFORMED_HWID_POLICY` | `passthrough` | `passthrough`, `enforce` | `passthrough` proxies unchanged (Remnawave ignores malformed HWIDs); `enforce` looks up the raw value. A [locked](../api/index.md#access-policies) subscription refuses them with either value. |
 | `BLOCKED_MARKER_HEADER` | `true` | boolean | Add a marker header to placeholder responses so Nginx can recognize them. |
 | `CLIENT_FORMAT_RULES` | empty | JSON array, at most 64 rules | User-Agent rules for the placeholder format, checked before the built-in ones. See [below](#client-format-rules). |
 

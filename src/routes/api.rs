@@ -2,7 +2,7 @@
 
 use laravel::prelude::*;
 
-use crate::http::handlers::{devices, health, not_found, settings, token};
+use crate::http::handlers::{access, devices, health, not_found, settings, token};
 use crate::http::middleware::authenticate_management;
 
 pub fn routes(route: &mut Router) {
@@ -17,6 +17,12 @@ pub fn routes(route: &mut Router) {
         route.post("/devices/unblock/bulk", devices::unblock_bulk);
         route.patch("/devices/blocked-response", devices::patch_override);
         route.delete("/devices/blocked-response", devices::delete_override);
+
+        route.put("/subscriptions/access-policy", access::put_policy);
+        route.get("/subscriptions/access-policy", access::show_policy);
+        route.delete("/subscriptions/access-policy", access::delete_policy);
+        route.get("/subscriptions/access-attempts", access::list_attempts);
+        route.delete("/subscriptions/access-attempts", access::delete_attempts);
 
         route.get("/settings/blocked-response", settings::show);
         route.patch("/settings/blocked-response", settings::update);

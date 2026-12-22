@@ -16,6 +16,8 @@ use crate::settings::ValidationIssue;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Most items in one bulk request.
 pub const MAX_BULK_ITEMS: usize = 100;
+/// Most approved devices in one access policy.
+pub const MAX_ALLOWED_HWIDS: usize = 200;
 
 /// Parse the body as a JSON object. An empty body is `{}` when `allow_empty`.
 pub fn object(body: &Bytes, allow_empty: bool) -> Result<Map<String, Value>, ApiError> {
@@ -133,6 +135,77 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// A required `shortId`, matched exactly (never normalised).
+    pub fn short_id(&mut self) -> Option<String> {
+        let short_id = self.required_str("shortId")?;
+        if !is_valid_short_id(&short_id) {
+            self.fail(
+                "shortId",
+                "must be 1 to 128 characters: letters, digits, '-', '_', '.', '~'",
+            );
+            return None;
+        }
+        Some(short_id)
+    }
+
+    pub fn required_bool(&mut self, key: &str) -> Option<bool> {
+        match self.get(key) {
+            Some(Value::Bool(b)) => Some(*b),
+            None => {
+                self.fail(key, "is required");
+                None
+            }
+            Some(_) => {
+                self.fail(key, "must be true or false");
+                None
+            }
+        }
+    }
+
+    /// A required integer from 0.
+    pub fn revision(&mut self, key: &str) -> Option<i64> {
+        match self.get(key).map(Value::as_i64) {
+            Some(Some(n)) if n >= 0 => Some(n),
+            None => {
+                self.fail(key, "is required");
+                None
+            }
+            Some(_) => {
+                self.fail(key, "must be an integer from 0");
+                None
+            }
+        }
+    }
+
+    /// A required array of at most [`MAX_ALLOWED_HWIDS`] HWIDs, sorted and without duplicates.
+    pub fn hwids(&mut self, key: &str) -> Option<Vec<String>> {
+        let items = match self.get(key) {
+            Some(Value::Array(items)) if items.len() <= MAX_ALLOWED_HWIDS => items,
+            Some(Value::Array(_)) => {
+                self.fail(
+                    key,
+                    &format!("must contain at most {MAX_ALLOWED_HWIDS} items"),
+                );
+                return None;
+            }
+            _ => {
+                self.fail(key, "is required and must be an array");
+                return None;
+            }
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            match item.as_str() {
+                Some(h) if is_valid_hwid(h) => out.push(h.to_owned()),
+                _ => self.fail(
+                    &format!("{key}[{i}]"),
+                    "must be 10 to 64 characters: letters, digits, '=', '-'",
+                ),
+            }
+        }
+        (out.len() == items.len()).then(|| crate::policy::access::normalize_hwids(out))
+    }
+
     /// `shortId` and `hwid`, matched exactly (never normalised).
     pub fn identity(&mut self) -> Option<DeviceKey> {
         let short_id = self.required_str("shortId");
@@ -175,13 +248,19 @@ impl<'a> Fields<'a> {
 
     /// An optional RFC 3339 timestamp strictly after `now`.
     pub fn future_timestamp(&mut self, key: &str, now: Timestamp) -> Option<Timestamp> {
+        let t = self.timestamp(key)?;
+        if t <= now {
+            self.fail(key, "must be in the future");
+            return None;
+        }
+        Some(t)
+    }
+
+    /// An optional RFC 3339 timestamp, at the precision PostgreSQL stores.
+    pub fn timestamp(&mut self, key: &str) -> Option<Timestamp> {
         let text = self.optional_str(key)?;
         match text.parse::<Timestamp>() {
-            Ok(t) if t > now => Some(crate::auth::service::db_now(t)),
-            Ok(_) => {
-                self.fail(key, "must be in the future");
-                None
-            }
+            Ok(t) => Some(crate::auth::service::db_now(t)),
             Err(_) => {
                 self.fail(key, "must be an RFC 3339 timestamp with an offset");
                 None

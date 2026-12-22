@@ -13,7 +13,7 @@ After:   client -> Nginx -> gateway -> subscription page -> Remnawave
 
 - Not device-level VPN revocation. A block takes effect when the client next refreshes its subscription. Exported credentials keep working and open tunnels are not terminated.
 - HWID is reported by the client. It is a practical identifier, not cryptographic device authentication.
-- Requests without an HWID always pass through.
+- Requests without an HWID pass through, unless the subscription is locked by an [access policy](api/index.md#access-policies).
 - No billing, multi-panel routing, automatic abuse detection, UI or user sync.
 
 ## Where to go
